@@ -1,9 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" dir="ltr">
+<html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>zenon - Reset Password</title>
+  <title>zenon - نسيت كلمة المرور</title>
+  <link rel="icon" type="image/webp" href="../logo.webp">
   <link rel="stylesheet" href="../style.css">
 </head>
 <body>
@@ -39,50 +40,46 @@
       <div id="forgotError" class="status-banner error hidden"></div>
       <div id="forgotSuccess" class="status-banner success hidden"></div>
 
-      <form id="forgotEmailForm" novalidate>
+      <form id="forgotLookupForm" novalidate>
         <div class="field-group">
           <label class="field-label" for="forgotEmail" id="labelForgotEmail">عنوان البريد الإلكتروني</label>
           <input type="email" id="forgotEmail" class="m3-input" placeholder="name@zenon.qd.je" dir="ltr" required>
         </div>
+
         <div class="btn-row">
-          <button type="submit" class="m3-btn" id="btnForgotNext">متابعة</button>
+          <button type="submit" class="m3-btn" id="btnLookupAccount">متابعة</button>
         </div>
       </form>
 
       <div id="forgotMethodsView" class="hidden">
-        <p class="field-label" id="labelChooseMethod">اختر طريقة التحقق:</p>
-        <div class="method-stack">
-          <div class="method-item">
-            <button type="button" class="m3-btn m3-btn-tonal" id="btnMethod2fa">رمز المصادقة الثنائية (2FA)</button>
-          </div>
-          <div class="method-item">
-            <button type="button" class="m3-btn m3-btn-tonal" id="btnMethodRecoveryEmail">إرسال رمز إلى بريد الاسترداد</button>
-          </div>
-          <div class="method-item">
-            <button type="button" class="m3-btn m3-btn-tonal" id="btnMethodSms">إرسال رمز عبر SMS</button>
-            <div class="limit-timer-note hidden" id="smsLimitNote"></div>
-          </div>
+        <p class="info-box" id="chooseMethodPrompt">اختر طريقة التحقق المتاحة لحسابك:</p>
+        <div class="action-stack">
+          <button type="button" class="m3-btn m3-btn-tonal hidden" id="btnMethod2fa">رمز تطبيق المصادقة الثنائية (2FA)</button>
+          <button type="button" class="m3-btn m3-btn-tonal hidden" id="btnMethodRecoveryEmail">إرسال رمز إلى بريد الاسترداد</button>
+          <button type="button" class="m3-btn m3-btn-tonal hidden" id="btnMethodSms">إرسال رمز عبر رسالة نصية SMS</button>
+          <div id="smsQuotaTimerText" class="quota-note hidden"></div>
         </div>
       </div>
 
-      <form id="forgotVerifyResetForm" class="hidden" novalidate>
+      <form id="forgotResetForm" class="hidden" novalidate>
         <div class="field-group">
-          <label class="field-label" for="forgotCode" id="labelForgotCode">رمز التحقق</label>
-          <input type="text" id="forgotCode" class="m3-input" dir="ltr" required>
+          <label class="field-label" for="forgotVerifyCode" id="labelForgotCode">رمز التحقق</label>
+          <input type="text" id="forgotVerifyCode" class="m3-input" dir="ltr" required>
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="newPassword" id="labelNewPassword">كلمة المرور الجديدة</label>
-          <input type="password" id="newPassword" class="m3-input" required>
+          <label class="field-label" for="forgotNewPassword" id="labelNewPass">كلمة المرور الجديدة</label>
+          <input type="password" id="forgotNewPassword" class="m3-input" dir="ltr" required>
+          <p class="hint-text" id="passwordHint">6 رموز على الأقل: حروف إنجليزية، أرقام، والرموز @ # $ _ &amp; فقط.</p>
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="confirmNewPassword" id="labelConfirmNewPassword">تأكيد كلمة المرور الجديدة</label>
-          <input type="password" id="confirmNewPassword" class="m3-input" required>
+          <label class="field-label" for="forgotConfirmPassword" id="labelConfirmPass">تأكيد كلمة المرور الجديدة</label>
+          <input type="password" id="forgotConfirmPassword" class="m3-input" dir="ltr" required>
         </div>
 
         <div class="btn-row">
-          <button type="submit" class="m3-btn" id="btnResetPassword">تعيين كلمة المرور</button>
+          <button type="submit" class="m3-btn" id="btnConfirmReset">تعيين كلمة المرور</button>
         </div>
       </form>
 
@@ -104,7 +101,208 @@
     <div>zenon 90 &copy; 2026 - 2027</div>
   </footer>
 
+  <div id="zenon-recaptcha-box" style="display:none;"></div>
+
   <script src="../lang.js"></script>
-  <script src="../app.js"></script>
+  <script type="module">
+    import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+    import { getAuth, RecaptchaVerifier, signInWithPhoneNumber } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+
+    const WORKER_URL = "https://z-mail.charlotte-zenitsu.workers.dev";
+    const lookupForm = document.getElementById("forgotLookupForm");
+    const emailInput = document.getElementById("forgotEmail");
+    const btnLookup = document.getElementById("btnLookupAccount");
+    const methodsView = document.getElementById("forgotMethodsView");
+    const resetForm = document.getElementById("forgotResetForm");
+    const errorBanner = document.getElementById("forgotError");
+    const successBanner = document.getElementById("forgotSuccess");
+    const btnMethod2fa = document.getElementById("btnMethod2fa");
+    const btnMethodRecoveryEmail = document.getElementById("btnMethodRecoveryEmail");
+    const btnMethodSms = document.getElementById("btnMethodSms");
+    const smsQuotaTimerText = document.getElementById("smsQuotaTimerText");
+    const verifyCodeInput = document.getElementById("forgotVerifyCode");
+    const newPassInput = document.getElementById("forgotNewPassword");
+    const confirmPassInput = document.getElementById("forgotConfirmPassword");
+    const btnConfirmReset = document.getElementById("btnConfirmReset");
+
+    let targetEmail = "";
+    let targetPhone = "";
+    let selectedMethod = "";
+    let smsConfirmation = null;
+
+    function showErr(msg) {
+      errorBanner.textContent = msg;
+      errorBanner.classList.remove("hidden");
+      successBanner.classList.add("hidden");
+    }
+
+    function showOk(msg) {
+      successBanner.textContent = msg;
+      successBanner.classList.remove("hidden");
+      errorBanner.classList.add("hidden");
+    }
+
+    newPassInput.addEventListener("input", () => {
+      newPassInput.value = newPassInput.value.replace(/[^A-Za-z0-9@#$_&]/g, "");
+    });
+
+    confirmPassInput.addEventListener("input", () => {
+      confirmPassInput.value = confirmPassInput.value.replace(/[^A-Za-z0-9@#$_&]/g, "");
+    });
+
+    lookupForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorBanner.classList.add("hidden");
+      const email = emailInput.value.trim().toLowerCase();
+      if (!email) {
+        showErr("يرجى إدخال عنوان البريد الإلكتروني.");
+        return;
+      }
+
+      btnLookup.disabled = true;
+      btnLookup.textContent = "جاري البحث...";
+
+      try {
+        const res = await fetch(`${WORKER_URL}/auth/recovery-options`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email })
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || !data.success) {
+          showErr(data.error || "الحساب غير موجود.");
+          return;
+        }
+
+        targetEmail = email;
+        targetPhone = data.phone || "";
+        lookupForm.classList.add("hidden");
+        methodsView.classList.remove("hidden");
+
+        btnMethod2fa.classList.toggle("hidden", !(data.has2fa || data.has2FA));
+        btnMethodRecoveryEmail.classList.toggle("hidden", !data.hasRecoveryEmail);
+        btnMethodSms.classList.toggle("hidden", !data.hasPhone);
+
+        if (data.smsQuotaExhausted || data.smsLimitExhausted) {
+          btnMethodSms.disabled = true;
+          smsQuotaTimerText.classList.remove("hidden");
+          smsQuotaTimerText.textContent = "تم استنفاد حد SMS المجاني اليوم، حاول غداً.";
+        }
+      } catch (err) {
+        showErr("تعذر الاتصال بالخادم، تحقق من الإنترنت.");
+      } finally {
+        btnLookup.disabled = false;
+        btnLookup.textContent = "متابعة";
+      }
+    });
+
+    btnMethodSms.addEventListener("click", async () => {
+      if (btnMethodSms.disabled) return;
+      errorBanner.classList.add("hidden");
+      selectedMethod = "sms";
+      btnMethodSms.disabled = true;
+      btnMethodSms.textContent = "جاري إرسال SMS...";
+
+      try {
+        const cfgRes = await fetch(`${WORKER_URL}/auth/firebase-config`);
+        const cfg = await cfgRes.json();
+        const app = getApps().length ? getApp() : initializeApp(cfg);
+        const auth = getAuth(app);
+        auth.languageCode = document.documentElement.lang || "ar";
+
+        const verifier = new RecaptchaVerifier(auth, "zenon-recaptcha-box", { size: "invisible" });
+        smsConfirmation = await signInWithPhoneNumber(auth, targetPhone, verifier);
+
+        methodsView.classList.add("hidden");
+        resetForm.classList.remove("hidden");
+        showOk("تم إرسال رمز التحقق عبر SMS إلى هاتفك.");
+      } catch (err) {
+        btnMethodSms.disabled = false;
+        btnMethodSms.textContent = "إرسال رمز عبر رسالة نصية SMS";
+        showErr(err.message || "فشل إرسال رسالة SMS من Firebase.");
+      }
+    });
+
+    btnMethod2fa.addEventListener("click", () => {
+      selectedMethod = "2fa";
+      methodsView.classList.add("hidden");
+      resetForm.classList.remove("hidden");
+    });
+
+    btnMethodRecoveryEmail.addEventListener("click", async () => {
+      selectedMethod = "recovery_email";
+      btnMethodRecoveryEmail.disabled = true;
+      try {
+        const res = await fetch(`${WORKER_URL}/auth/send-recovery-code`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: targetEmail, method: "recovery_email" })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          showErr(data.error || "فشل إرسال الرمز.");
+          return;
+        }
+        methodsView.classList.add("hidden");
+        resetForm.classList.remove("hidden");
+        showOk("تم إرسال رمز التحقق إلى بريد الاسترداد.");
+      } catch (err) {
+        showErr("خطأ في الاتصال.");
+      } finally {
+        btnMethodRecoveryEmail.disabled = false;
+      }
+    });
+
+    resetForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorBanner.classList.add("hidden");
+      const code = verifyCodeInput.value.trim();
+      const newPassword = newPassInput.value;
+      const confirmPassword = confirmPassInput.value;
+
+      if (!code || !newPassword || newPassword !== confirmPassword) {
+        showErr("تأكد من إدخال الرمز وتطابق كلمتي المرور.");
+        return;
+      }
+
+      if (!/^[A-Za-z0-9@#$_&]{6,}$/.test(newPassword)) {
+        showErr("كلمة المرور يجب أن تكون 6 رموز على الأقل من الحروف الإنجليزية والأرقام و @#$_& فقط.");
+        return;
+      }
+
+      btnConfirmReset.disabled = true;
+      try {
+        let firebaseIdToken = "";
+        if (selectedMethod === "sms" && smsConfirmation) {
+          const cred = await smsConfirmation.confirm(code);
+          firebaseIdToken = await cred.user.getIdToken();
+        }
+
+        const res = await fetch(`${WORKER_URL}/auth/reset-password`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: targetEmail,
+            method: selectedMethod,
+            code,
+            newPassword,
+            firebaseIdToken
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          showErr(data.error || "رمز التحقق غير صحيح.");
+          return;
+        }
+        resetForm.classList.add("hidden");
+        showOk("تم تعيين كلمة المرور الجديدة بنجاح!");
+      } catch (err) {
+        showErr(err.message || "حدث خطأ أثناء التحقق.");
+      } finally {
+        btnConfirmReset.disabled = false;
+      }
+    });
+  </script>
 </body>
 </html>
