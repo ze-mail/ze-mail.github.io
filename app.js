@@ -18,7 +18,21 @@ const COUNTRY_DIAL_CODES = {
 };
 
 const COUNTRY_CODES = Object.keys(COUNTRY_DIAL_CODES);
-let currentLang = typeof detectBrowserLanguage === "function" ? detectBrowserLanguage() : "en";
+const FALLBACK_SUPPORTED_LANGS = ["ar", "en", "ja", "ru", "es", "de", "pt", "fr"];
+
+function safeDetectLang() {
+  try {
+    if (typeof detectBrowserLanguage === "function") return detectBrowserLanguage();
+  } catch (e) {}
+  const langs = navigator.languages || [navigator.language || "en"];
+  for (const raw of langs) {
+    const code = String(raw).toLowerCase().split("-")[0];
+    if (FALLBACK_SUPPORTED_LANGS.includes(code)) return code;
+  }
+  return "en";
+}
+
+let currentLang = safeDetectLang();
 let smsCountdownInterval = null;
 let firebaseClientPromise = null;
 let recaptchaVerifierInstance = null;
@@ -27,9 +41,10 @@ let activeOldOwnerConfirmation = null;
 let activeNewOwnerConfirmation = null;
 
 function getDict() {
-  if (typeof getCurrentDictionary === "function") {
-    return getCurrentDictionary(currentLang);
-  }
+  try {
+    if (typeof getCurrentDictionary === "function") return getCurrentDictionary(currentLang) || {};
+    if (typeof translations === "object" && translations) return translations[currentLang] || translations.en || {};
+  } catch (e) {}
   return {};
 }
 
@@ -152,15 +167,11 @@ async function sendFirebaseBrowserSms(phoneNumber) {
 }
 
 function applyLanguageToPage(lang) {
-  if (typeof SUPPORTED_LANGS !== "undefined" && SUPPORTED_LANGS.includes(lang)) {
-    currentLang = lang;
-  } else {
-    currentLang = "en";
-  }
+  currentLang = FALLBACK_SUPPORTED_LANGS.includes(lang) ? lang : "en";
   const dict = getDict();
 
   document.documentElement.lang = currentLang;
-  document.documentElement.dir = dict.dir || "ltr";
+  document.documentElement.dir = dict.dir || (currentLang === "ar" ? "rtl" : "ltr");
 
   const langSelect = document.getElementById("langSelect");
   if (langSelect) langSelect.value = currentLang;
@@ -638,12 +649,15 @@ function initForgotPasswordPage() {
     hideBanner(errorBanner);
     hideBanner(successBanner);
     const dict = getDict();
-    const email = emailInput.value.trim().toLowerCase();
+    const email = (emailInput ? emailInput.value : "").trim().toLowerCase();
 
     if (!email) {
       showBanner(errorBanner, dict.errRequired || "Email is required.");
       return;
     }
+
+    const submitBtn = lookupForm.querySelector("button[type='submit']");
+    if (submitBtn) submitBtn.disabled = true;
 
     try {
       const res = await fetch(`${WORKER_URL}/auth/recovery-options`, {
@@ -688,6 +702,8 @@ function initForgotPasswordPage() {
       }
     } catch (err) {
       showBanner(errorBanner, dict.errNetwork || "Network error");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 
