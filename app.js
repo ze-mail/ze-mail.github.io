@@ -19,12 +19,12 @@ const COUNTRY_DIAL_CODES = {
 
 const COUNTRY_CODES = Object.keys(COUNTRY_DIAL_CODES);
 let currentLang = typeof detectBrowserLanguage === "function" ? detectBrowserLanguage() : "en";
-let firebaseAuthInstance = null;
-let firebaseSdkPromise = null;
-let activeConfirmationResult = null;
-let transferOldConfirmation = null;
-let transferNewConfirmation = null;
+let smsCountdownInterval = null;
+let firebaseClientPromise = null;
 let recaptchaVerifierInstance = null;
+let activeSmsConfirmation = null;
+let activeOldOwnerConfirmation = null;
+let activeNewOwnerConfirmation = null;
 
 function getDict() {
   if (typeof getCurrentDictionary === "function") {
@@ -53,16 +53,159 @@ function saveToStoredList(key, value) {
   } catch (e) {}
 }
 
-function showBanner(el, msg) {
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.remove("hidden");
+function showBanner(banner, message) {
+  if (!banner) return;
+  banner.textContent = message;
+  banner.classList.remove("hidden");
 }
 
-function hideBanner(el) {
-  if (!el) return;
-  el.textContent = "";
-  el.classList.add("hidden");
+function hideBanner(banner) {
+  if (!banner) return;
+  banner.textContent = "";
+  banner.classList.add("hidden");
+}
+
+function formatRemainingTime(ms) {
+  if (ms <= 0) return "00:00:00";
+  const totalSec = Math.floor(ms / 1000);
+  const h = String(Math.floor(totalSec / 3600)).padStart(2, "0");
+  const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
+  const s = String(totalSec % 60).padStart(2, "0");
+  return `${h}:${m}:${s}`;
+}
+
+function startCountdownTimer(targetElement, resetTimestampMs, templateText, onFinish) {
+  if (!targetElement) return;
+  if (smsCountdownInterval) clearInterval(smsCountdownInterval);
+  const update = () => {
+    const diff = resetTimestampMs - Date.now();
+    if (diff <= 0) {
+      clearInterval(smsCountdownInterval);
+      if (onFinish) onFinish();
+      return;
+    }
+    const tpl = templateText || "Available in: {time}";
+    targetElement.textContent = tpl.replace("{time}", formatRemainingTime(diff));
+  };
+  update();
+  smsCountdownInterval = setInterval(update, 1000);
+}
+
+async function ensureFirebaseAuthClient() {
+  if (firebaseClientPromise) return firebaseClientPromise;
+
+  firebaseClientPromise = (async () => {
+    const cfgRes = await fetch(`${WORKER_URL}/auth/firebase-config`);
+    if (!cfgRes.ok) throw new Error("Failed to load Firebase config");
+    const cfg = await cfgRes.json();
+    if (!cfg.apiKey) throw new Error("Missing Firebase API key");
+
+    const [appMod, authMod] = await Promise.all([
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js")
+    ]);
+
+    const fbApp = appMod.getApps().length ? appMod.getApp() : appMod.initializeApp(cfg);
+    const fbAuth = authMod.getAuth(fbApp);
+    fbAuth.languageCode = currentLang || "en";
+
+    return { fbAuth, authMod };
+  })();
+
+  return firebaseClientPromise;
+}
+
+async function getRecaptchaVerifier(fbAuth, authMod) {
+  if (recaptchaVerifierInstance) {
+    try {
+      recaptchaVerifierInstance.clear();
+    } catch (e) {}
+    recaptchaVerifierInstance = null;
+  }
+
+  let container = document.getElementById("zenon-recaptcha-box");
+  if (container) container.remove();
+  container = document.createElement("div");
+  container.id = "zenon-recaptcha-box";
+  container.style.display = "none";
+  document.body.appendChild(container);
+
+  recaptchaVerifierInstance = new authMod.RecaptchaVerifier(fbAuth, "zenon-recaptcha-box", {
+    size: "invisible"
+  });
+  await recaptchaVerifierInstance.render();
+  return recaptchaVerifierInstance;
+}
+
+async function sendFirebaseBrowserSms(phoneNumber) {
+  const { fbAuth, authMod } = await ensureFirebaseAuthClient();
+  const verifier = await getRecaptchaVerifier(fbAuth, authMod);
+  try {
+    return await authMod.signInWithPhoneNumber(fbAuth, phoneNumber, verifier);
+  } catch (err) {
+    const code = (err && err.code) || "";
+    if (code === "auth/too-many-requests" || code === "auth/quota-exceeded") {
+      await fetch(`${WORKER_URL}/auth/report-sms-limit`, { method: "POST" }).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+function applyLanguageToPage(lang) {
+  if (typeof SUPPORTED_LANGS !== "undefined" && SUPPORTED_LANGS.includes(lang)) {
+    currentLang = lang;
+  } else {
+    currentLang = "en";
+  }
+  const dict = getDict();
+
+  document.documentElement.lang = currentLang;
+  document.documentElement.dir = dict.dir || "ltr";
+
+  const langSelect = document.getElementById("langSelect");
+  if (langSelect) langSelect.value = currentLang;
+
+  for (const [key, value] of Object.entries(dict)) {
+    if (key === "dir" || typeof value !== "string") continue;
+    const node = document.getElementById(key);
+    if (node) {
+      node.textContent = value;
+    }
+  }
+
+  if (document.getElementById("country")) {
+    populateCountries(currentLang);
+  }
+}
+
+function initLanguageSwitcher() {
+  const langSelect = document.getElementById("langSelect");
+  if (langSelect) {
+    langSelect.addEventListener("change", (e) => {
+      applyLanguageToPage(e.target.value);
+    });
+  }
+  applyLanguageToPage(currentLang);
+}
+
+function calculateAge(dobString) {
+  if (!dobString) return -1;
+  const parts = dobString.split("-");
+  if (parts.length !== 3) return -1;
+  const birthYear = parseInt(parts[0], 10);
+  const birthMonth = parseInt(parts[1], 10);
+  const birthDay = parseInt(parts[2], 10);
+  if (isNaN(birthYear) || isNaN(birthMonth) || isNaN(birthDay)) return -1;
+
+  const today = new Date();
+  let age = today.getFullYear() - birthYear;
+  const currentMonth = today.getMonth() + 1;
+  const currentDay = today.getDate();
+
+  if (currentMonth < birthMonth || (currentMonth === birthMonth && currentDay < birthDay)) {
+    age--;
+  }
+  return age;
 }
 
 function normalizePhone(raw) {
@@ -96,145 +239,30 @@ function isValidPassword(pass) {
   return /^[A-Za-z0-9@#$_&]{6,}$/.test(pass);
 }
 
-function calculateAge(dobString) {
-  if (!dobString) return -1;
-  const parts = dobString.split("-");
-  if (parts.length !== 3) return -1;
-  const birthYear = parseInt(parts[0], 10);
-  const birthMonth = parseInt(parts[1], 10);
-  const birthDay = parseInt(parts[2], 10);
-  if (isNaN(birthYear) || isNaN(birthMonth) || isNaN(birthDay)) return -1;
-  const today = new Date();
-  let age = today.getFullYear() - birthYear;
-  const currentMonth = today.getMonth() + 1;
-  const currentDay = today.getDate();
-  if (currentMonth < birthMonth || (currentMonth === birthMonth && currentDay < birthDay)) {
-    age--;
-  }
-  return age;
-}
-
-function formatCountdown(ms) {
-  if (!ms || ms <= 0) return "00:00:00";
-  const totalSec = Math.floor(ms / 1000);
-  const hrs = String(Math.floor(totalSec / 3600)).padStart(2, "0");
-  const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
-  const secs = String(totalSec % 60).padStart(2, "0");
-  return `${hrs}:${mins}:${secs}`;
-}
-
-async function ensureFirebaseAuth() {
-  if (firebaseAuthInstance) return firebaseAuthInstance;
-  if (firebaseSdkPromise) return firebaseSdkPromise;
-
-  firebaseSdkPromise = (async () => {
-    const cfgRes = await fetch(`${WORKER_URL}/auth/firebase-config`);
-    if (!cfgRes.ok) throw new Error("Failed to load Firebase config");
-    const cfg = await cfgRes.json();
-
-    const [{ initializeApp, getApps }, { getAuth, RecaptchaVerifier, signInWithPhoneNumber }] = await Promise.all([
-      import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js"),
-      import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js")
-    ]);
-
-    const app = getApps().length ? getApps()[0] : initializeApp({
-      apiKey: cfg.apiKey,
-      authDomain: cfg.authDomain,
-      projectId: cfg.projectId
-    });
-
-    const auth = getAuth(app);
-    auth.languageCode = currentLang;
-    firebaseAuthInstance = { auth, RecaptchaVerifier, signInWithPhoneNumber };
-    return firebaseAuthInstance;
-  })();
-
-  return firebaseSdkPromise;
-}
-
-function getRecaptchaContainer() {
-  let box = document.getElementById("zenon-recaptcha-container");
-  if (!box) {
-    box = document.createElement("div");
-    box.id = "zenon-recaptcha-container";
-    box.style.display = "none";
-    document.body.appendChild(box);
-  }
-  return box;
-}
-
-async function sendFirebaseSmsCode(phoneNumber) {
-  const fb = await ensureFirebaseAuth();
-  if (recaptchaVerifierInstance) {
-    try { recaptchaVerifierInstance.clear(); } catch (e) {}
-    recaptchaVerifierInstance = null;
-  }
-  const container = getRecaptchaContainer();
-  container.innerHTML = "";
-  recaptchaVerifierInstance = new fb.RecaptchaVerifier(fb.auth, container, {
-    size: "invisible"
-  });
-  return await fb.signInWithPhoneNumber(fb.auth, phoneNumber, recaptchaVerifierInstance);
-}
-
-async function reportFirebaseQuotaExhausted() {
-  try {
-    const res = await fetch(`${WORKER_URL}/auth/report-sms-limit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" }
-    });
-    return await res.json().catch(() => ({}));
-  } catch (e) {
-    return {};
-  }
-}
-
-function applyGlobalLanguage(lang) {
-  if (typeof SUPPORTED_LANGS !== "undefined" && SUPPORTED_LANGS.includes(lang)) {
-    currentLang = lang;
-  } else {
-    currentLang = "en";
-  }
-  const dict = getDict();
-  document.documentElement.lang = currentLang;
-  document.documentElement.dir = dict.dir || "ltr";
-
-  const langSelect = document.getElementById("langSelect");
-  if (langSelect) langSelect.value = currentLang;
-
-  Object.keys(dict).forEach((key) => {
-    if (key === "dir") return;
-    const node = document.getElementById(key);
-    if (node && typeof dict[key] === "string") {
-      if (node.tagName === "INPUT" || node.tagName === "TEXTAREA") {
-        if (node.placeholder) node.placeholder = dict[key];
-      } else {
-        node.textContent = dict[key];
-      }
-    }
-  });
-
-  if (document.getElementById("country")) {
-    populateCountries(currentLang);
-  }
-}
-
 function populateCountries(lang) {
   const countryEl = document.getElementById("country");
   if (!countryEl) return;
   const prevValue = countryEl.value;
   const dict = getDict();
   let displayNames = null;
+
   try {
     displayNames = new Intl.DisplayNames([lang], { type: "region" });
-  } catch (e) {}
+  } catch (e) {
+    displayNames = null;
+  }
 
   const list = COUNTRY_CODES.map((code) => {
     let label = code;
     if (displayNames) {
-      try { label = displayNames.of(code) || code; } catch (e) {}
+      try {
+        label = displayNames.of(code) || code;
+      } catch (e) {
+        label = code;
+      }
     }
-    return { code, label: `${label} (${COUNTRY_DIAL_CODES[code]})` };
+    const dial = COUNTRY_DIAL_CODES[code];
+    return { code, label: `${label} (${dial})` };
   }).sort((a, b) => a.label.localeCompare(b.label, lang));
 
   countryEl.innerHTML = "";
@@ -249,9 +277,23 @@ function populateCountries(lang) {
     const opt = document.createElement("option");
     opt.value = item.code;
     opt.textContent = item.label;
-    if (item.code === prevValue) opt.selected = true;
+    if (item.code === prevValue) {
+      opt.selected = true;
+    }
     countryEl.appendChild(opt);
   }
+}
+
+async function storeCredentialsInBrowser(fullEmail, password, displayName) {
+  if (!window.PasswordCredential || !navigator.credentials) return;
+  try {
+    const cred = new window.PasswordCredential({
+      id: fullEmail,
+      password: password,
+      name: displayName
+    });
+    await navigator.credentials.store(cred);
+  } catch (e) {}
 }
 
 function initSignupPage() {
@@ -259,10 +301,11 @@ function initSignupPage() {
   if (!step1Form) return;
 
   const step2Form = document.getElementById("step2Form");
-  const smsPendingView = document.getElementById("smsPendingView");
-  const successView = document.getElementById("successView");
+  const pendingSmsView = document.getElementById("pendingSmsView");
+  const verifiedSuccessView = document.getElementById("verifiedSuccessView");
   const dotStep1 = document.getElementById("dotStep1");
   const dotStep2 = document.getElementById("dotStep2");
+  const dotStep3 = document.getElementById("dotStep3");
   const fullName = document.getElementById("fullName");
   const dob = document.getElementById("dob");
   const country = document.getElementById("country");
@@ -278,35 +321,39 @@ function initSignupPage() {
   const btnNext = document.getElementById("btnNext");
   const btnBack = document.getElementById("btnBack");
   const btnCreate = document.getElementById("btnCreate");
-  const smsVerifyForm = document.getElementById("smsVerifyForm");
-  const smsCodeInput = document.getElementById("smsCodeInput");
-  const smsVerifyError = document.getElementById("smsVerifyError");
-  const btnVerifySms = document.getElementById("btnVerifySms");
-  const createdEmailDisplay = document.getElementById("createdEmailDisplay");
+  const pendingEmailDisplay = document.getElementById("pendingEmailDisplay");
+  const smsDispatchStatusText = document.getElementById("smsDispatchStatusText");
+  const signupVerifyForm = document.getElementById("smsVerifyForm") || document.getElementById("signupVerifyForm");
+  const signupSmsCode = document.getElementById("smsCodeInput") || document.getElementById("signupSmsCode");
+  const btnVerifySignupSms = document.getElementById("btnVerifySms") || document.getElementById("btnVerifySignupSms");
+  const signupVerifyError = document.getElementById("smsVerifyError") || document.getElementById("signupVerifyError");
+  const verifiedEmailDisplay = document.getElementById("verifiedEmailDisplay") || document.getElementById("createdEmailDisplay");
 
-  let registeredUid = "";
-  let registeredEmail = "";
+  let registeredAccountEmail = "";
 
   const today = new Date();
   const maxYear = today.getFullYear() - 14;
-  dob.max = `${maxYear}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  const month = String(today.getMonth() + 1).padStart(2, "0");
+  const day = String(today.getDate()).padStart(2, "0");
+  dob.max = `${maxYear}-${month}-${day}`;
 
-  function showStep(view) {
-    [step1Form, step2Form, smsPendingView, successView].forEach((v) => v && v.classList.remove("active"));
-    if (view) view.classList.add("active");
-    if (view === step1Form) {
-      dotStep1.classList.add("active");
-      dotStep2.classList.remove("active");
-    } else {
-      dotStep1.classList.add("active");
-      dotStep2.classList.add("active");
-    }
+  function setSignupStep(step) {
+    [step1Form, step2Form, pendingSmsView, verifiedSuccessView].forEach((v) => v && v.classList.remove("active"));
+    if (dotStep1) dotStep1.classList.toggle("active", step >= 1);
+    if (dotStep2) dotStep2.classList.toggle("active", step >= 2);
+    if (dotStep3) dotStep3.classList.toggle("active", step >= 3);
+
+    if (step === 1 && step1Form) step1Form.classList.add("active");
+    if (step === 2 && step2Form) step2Form.classList.add("active");
+    if (step === 3 && pendingSmsView) pendingSmsView.classList.add("active");
+    if (step === 4 && verifiedSuccessView) verifiedSuccessView.classList.add("active");
   }
 
   country.addEventListener("change", () => {
     const dial = COUNTRY_DIAL_CODES[country.value];
     if (dial) {
       phone.value = dial + " ";
+      phone.placeholder = dial + " ...";
       phone.focus();
     }
   });
@@ -314,8 +361,10 @@ function initSignupPage() {
   gender.addEventListener("change", () => {
     if (gender.value === "custom") {
       customGenderWrap.classList.remove("hidden");
+      customGender.required = true;
     } else {
       customGenderWrap.classList.add("hidden");
+      customGender.required = false;
       customGender.value = "";
     }
   });
@@ -344,40 +393,46 @@ function initSignupPage() {
     hideBanner(step1Error);
     const dict = getDict();
 
-    const nameVal = fullName.value.trim();
+    const name = fullName.value.trim();
     const dobVal = dob.value.trim();
     const countryVal = country.value;
     const genderVal = gender.value;
     const customGenderVal = customGender.value.trim();
     const cleanPhone = normalizePhone(phone.value);
 
-    if (!nameVal || !countryVal || !genderVal || (genderVal === "custom" && !customGenderVal)) {
+    if (!name || !countryVal || !genderVal || (genderVal === "custom" && !customGenderVal)) {
       showBanner(step1Error, dict.errRequired || "All fields are required.");
       return;
     }
+
     if (!dobVal) {
       showBanner(step1Error, dict.errDobRequired || "Date of birth is required.");
       return;
     }
+
     if (calculateAge(dobVal) < 14) {
-      showBanner(step1Error, dict.errAgeUnder14 || "You must be at least 14 years old.");
+      showBanner(step1Error, dict.errAgeUnder14 || "Minimum age is 14.");
       return;
     }
+
     const expectedDial = COUNTRY_DIAL_CODES[countryVal];
     if (!cleanPhone.startsWith(expectedDial)) {
       showBanner(step1Error, (dict.errPhoneDialCode || "Phone must start with {code}").replace("{code}", expectedDial));
       return;
     }
+
     if (!isValidPhoneForCountry(cleanPhone, countryVal)) {
       showBanner(step1Error, dict.errPhoneInvalid || "Invalid phone number.");
       return;
     }
+
     if (getStoredList(USED_PHONES_STORAGE_KEY).includes(cleanPhone)) {
-      showBanner(step1Error, dict.errPhoneUsed || "This phone number is already used.");
+      showBanner(step1Error, dict.errPhoneUsed || "Phone number already used.");
       return;
     }
 
     btnNext.disabled = true;
+
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
@@ -388,22 +443,24 @@ function initSignupPage() {
         signal: controller.signal
       });
       clearTimeout(timer);
+
       if (res.status === 409) {
         saveToStoredList(USED_PHONES_STORAGE_KEY, cleanPhone);
-        showBanner(step1Error, dict.errPhoneUsed || "This phone number is already used.");
+        showBanner(step1Error, dict.errPhoneUsed || "Phone number already used.");
         return;
       }
+
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (data.used || data.exists) {
+        if (data.exists === true || data.used === true) {
           saveToStoredList(USED_PHONES_STORAGE_KEY, cleanPhone);
-          showBanner(step1Error, dict.errPhoneUsed || "This phone number is already used.");
+          showBanner(step1Error, dict.errPhoneUsed || "Phone number already used.");
           return;
         }
       }
-      showStep(step2Form);
+      setSignupStep(2);
     } catch (err) {
-      showStep(step2Form);
+      setSignupStep(2);
     } finally {
       btnNext.disabled = false;
     }
@@ -411,7 +468,7 @@ function initSignupPage() {
 
   btnBack.addEventListener("click", () => {
     hideBanner(step2Error);
-    showStep(step1Form);
+    setSignupStep(1);
   });
 
   step2Form.addEventListener("submit", async (e) => {
@@ -424,42 +481,60 @@ function initSignupPage() {
     const cleanPhone = normalizePhone(phone.value);
     const fullEmail = `${localPart}@${DOMAIN}`;
 
+    if (getStoredList(USED_PHONES_STORAGE_KEY).includes(cleanPhone)) {
+      showBanner(step2Error, dict.errPhoneUsed || "Phone number already used.");
+      return;
+    }
+
     if (!isValidLocalPart(localPart)) {
       showBanner(step2Error, dict.errEmailInvalid || "Invalid email address.");
       return;
     }
+
     if (getStoredList(USED_EMAILS_STORAGE_KEY).includes(fullEmail)) {
       showBanner(step2Error, dict.errEmailTaken || "This address is unavailable.");
       return;
     }
+
     if (!isValidPassword(passVal)) {
       showBanner(step2Error, dict.errPassInvalid || "Invalid password.");
       return;
     }
 
     btnCreate.disabled = true;
+
     try {
+      const nameVal = fullName.value.trim();
+      const payload = {
+        username: localPart,
+        displayName: nameVal,
+        password: passVal,
+        phone: cleanPhone,
+        dob: dob.value,
+        country: country.value,
+        gender: gender.value === "custom" ? customGender.value.trim() : gender.value
+      };
+
       const res = await fetch(`${WORKER_URL}/auth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: localPart,
-          displayName: fullName.value.trim(),
-          password: passVal,
-          dob: dob.value,
-          country: country.value,
-          gender: gender.value === "custom" ? customGender.value.trim() : gender.value,
-          phone: cleanPhone
-        })
+        body: JSON.stringify(payload)
       });
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        const errMsg = (data.error || "").toLowerCase();
-        if (errMsg.includes("phone") || errMsg.includes("الهاتف")) {
+
+      if (!res.ok || data.error || data.success === false) {
+        const errCode = (data.code || data.error || "").toString().toLowerCase();
+        if (errCode.includes("phone") || errCode.includes("الهاتف")) {
           saveToStoredList(USED_PHONES_STORAGE_KEY, cleanPhone);
           showBanner(step2Error, dict.errPhoneUsed || data.error);
-        } else if (res.status === 409 || errMsg.includes("taken") || errMsg.includes("exists") || errMsg.includes("محجوز")) {
+        } else if (
+          res.status === 409 ||
+          errCode.includes("email") ||
+          errCode.includes("taken") ||
+          errCode.includes("محجوز") ||
+          errCode.includes("متوفر")
+        ) {
           saveToStoredList(USED_EMAILS_STORAGE_KEY, fullEmail);
           showBanner(step2Error, dict.errEmailTaken || data.error);
         } else {
@@ -470,26 +545,14 @@ function initSignupPage() {
 
       saveToStoredList(USED_PHONES_STORAGE_KEY, cleanPhone);
       saveToStoredList(USED_EMAILS_STORAGE_KEY, fullEmail);
-      registeredUid = data.user?.uid || "";
-      registeredEmail = fullEmail;
+      await storeCredentialsInBrowser(fullEmail, passVal, nameVal);
 
-      if (window.PasswordCredential && navigator.credentials) {
-        try {
-          const cred = new window.PasswordCredential({
-            id: fullEmail,
-            password: passVal,
-            name: fullName.value.trim()
-          });
-          await navigator.credentials.store(cred);
-        } catch (e) {}
+      registeredAccountEmail = fullEmail;
+      if (pendingEmailDisplay) pendingEmailDisplay.textContent = fullEmail;
+      if (smsDispatchStatusText && dict.smsStatusScheduled) {
+        smsDispatchStatusText.textContent = dict.smsStatusScheduled;
       }
-
-      if (smsPendingView) {
-        showStep(smsPendingView);
-      } else {
-        createdEmailDisplay.textContent = fullEmail;
-        showStep(successView);
-      }
+      setSignupStep(3);
     } catch (err) {
       showBanner(step2Error, dict.errNetwork || "Network error");
     } finally {
@@ -497,156 +560,153 @@ function initSignupPage() {
     }
   });
 
-  if (smsVerifyForm) {
-    smsVerifyForm.addEventListener("submit", async (e) => {
+  if (signupVerifyForm) {
+    signupVerifyForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      hideBanner(smsVerifyError);
+      hideBanner(signupVerifyError);
       const dict = getDict();
-      const code = smsCodeInput.value.trim();
-      if (!code) return;
+      const code = (signupSmsCode ? signupSmsCode.value : "").trim();
 
-      btnVerifySms.disabled = true;
+      if (!code) {
+        showBanner(signupVerifyError, dict.errRequired || "Verification code required.");
+        return;
+      }
+
+      if (btnVerifySignupSms) btnVerifySignupSms.disabled = true;
+
       try {
         const res = await fetch(`${WORKER_URL}/auth/verify-registration-sms`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            uid: registeredUid,
-            email: registeredEmail,
-            code
-          })
+          body: JSON.stringify({ email: registeredAccountEmail, code })
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) {
-          showBanner(smsVerifyError, data.error || dict.errInvalidCode || "Invalid code");
+
+        if (!res.ok || !data.success) {
+          showBanner(signupVerifyError, data.error || dict.errInvalidCode || "Invalid code");
           return;
         }
-        if (createdEmailDisplay) createdEmailDisplay.textContent = registeredEmail;
-        showStep(successView);
+
+        if (verifiedEmailDisplay) verifiedEmailDisplay.textContent = registeredAccountEmail;
+        setSignupStep(4);
       } catch (err) {
-        showBanner(smsVerifyError, dict.errNetwork || "Network error");
+        showBanner(signupVerifyError, dict.errNetwork || "Network error");
       } finally {
-        btnVerifySms.disabled = false;
+        if (btnVerifySignupSms) btnVerifySignupSms.disabled = false;
       }
     });
   }
 }
 
-function initForgotPage() {
-  const emailForm = document.getElementById("forgotEmailForm");
-  if (!emailForm) return;
+function initForgotPasswordPage() {
+  const lookupForm = document.getElementById("forgotLookupForm");
+  if (!lookupForm) return;
 
   const emailInput = document.getElementById("forgotEmail");
-  const optionsBox = document.getElementById("recoveryOptionsBox");
-  const resetForm = document.getElementById("resetPasswordForm");
-  const errBanner = document.getElementById("forgotError");
+  const methodsView = document.getElementById("forgotMethodsView");
+  const resetForm = document.getElementById("forgotResetForm");
+  const errorBanner = document.getElementById("forgotError");
   const successBanner = document.getElementById("forgotSuccess");
 
-  const btnMethod2FA = document.getElementById("btnMethod2FA");
+  const btnMethod2fa = document.getElementById("btnMethod2fa");
   const btnMethodRecoveryEmail = document.getElementById("btnMethodRecoveryEmail");
-  const btnMethodSMS = document.getElementById("btnMethodSMS");
-  const smsLimitCountdown = document.getElementById("smsLimitCountdown");
+  const btnMethodSms = document.getElementById("btnMethodSms");
+  const smsQuotaTimerText = document.getElementById("smsQuotaTimerText");
 
-  const resetCodeInput = document.getElementById("resetCode");
-  const newPassInput = document.getElementById("newPassword");
-  const confirmPassInput = document.getElementById("confirmNewPassword");
+  const verifyCodeInput = document.getElementById("forgotVerifyCode");
+  const newPassInput = document.getElementById("forgotNewPassword");
+  const confirmPassInput = document.getElementById("forgotConfirmPassword");
   const btnConfirmReset = document.getElementById("btnConfirmReset");
 
   let targetEmail = "";
   let targetPhone = "";
   let selectedMethod = "";
-  let countdownTimer = null;
 
-  function startSmsCountdown(ms) {
-    if (!smsLimitCountdown) return;
-    smsLimitCountdown.classList.remove("hidden");
-    let remaining = ms;
-    const dict = getDict();
-    const update = () => {
-      if (remaining <= 0) {
-        clearInterval(countdownTimer);
-        smsLimitCountdown.classList.add("hidden");
-        if (btnMethodSMS) {
-          btnMethodSMS.disabled = false;
-          btnMethodSMS.classList.remove("m3-btn-disabled");
-        }
-        return;
-      }
-      const prefix = dict.smsLimitRemaining || "Available in: ";
-      smsLimitCountdown.textContent = `${prefix}${formatCountdown(remaining)}`;
-      remaining -= 1000;
-    };
-    update();
-    clearInterval(countdownTimer);
-    countdownTimer = setInterval(update, 1000);
+  if (newPassInput) {
+    newPassInput.addEventListener("input", () => {
+      newPassInput.value = newPassInput.value.replace(/[^A-Za-z0-9@#$_&]/g, "");
+    });
+  }
+  if (confirmPassInput) {
+    confirmPassInput.addEventListener("input", () => {
+      confirmPassInput.value = confirmPassInput.value.replace(/[^A-Za-z0-9@#$_&]/g, "");
+    });
   }
 
-  emailForm.addEventListener("submit", async (e) => {
+  lookupForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    hideBanner(errBanner);
+    hideBanner(errorBanner);
     hideBanner(successBanner);
     const dict = getDict();
+    const email = emailInput.value.trim().toLowerCase();
 
-    targetEmail = emailInput.value.trim().toLowerCase();
-    if (!targetEmail) return;
+    if (!email) {
+      showBanner(errorBanner, dict.errRequired || "Email is required.");
+      return;
+    }
 
     try {
       const res = await fetch(`${WORKER_URL}/auth/recovery-options`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: targetEmail })
+        body: JSON.stringify({ email })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        showBanner(errBanner, data.error || dict.errAccountNotFound || "Account not found");
+
+      if (!res.ok || !data.success) {
+        showBanner(errorBanner, data.error || dict.errAccountNotFound || "Account not found");
         return;
       }
 
+      targetEmail = email;
       targetPhone = data.phone || "";
-      emailForm.classList.add("hidden");
-      optionsBox.classList.remove("hidden");
+      lookupForm.classList.add("hidden");
+      if (methodsView) methodsView.classList.remove("hidden");
 
-      if (btnMethod2FA) btnMethod2FA.classList.toggle("hidden", !data.has2FA);
-      if (btnMethodRecoveryEmail) btnMethodRecoveryEmail.classList.toggle("hidden", !data.hasRecoveryEmail);
+      const has2fa = Boolean(data.has2fa || data.has2FA);
+      const hasRecEmail = Boolean(data.hasRecoveryEmail);
+      const hasPhone = Boolean(data.hasPhone);
+      const smsExhausted = Boolean(data.smsQuotaExhausted || data.smsLimitExhausted);
+      const resetAt = data.quotaResetAt || (Date.now() + (data.msUntilReset || 3600000));
 
-      if (btnMethodSMS) {
-        if (!data.hasPhone) {
-          btnMethodSMS.classList.add("hidden");
-        } else {
-          btnMethodSMS.classList.remove("hidden");
-          if (data.smsLimitExhausted) {
-            btnMethodSMS.disabled = true;
-            btnMethodSMS.classList.add("m3-btn-disabled");
-            startSmsCountdown(data.msUntilReset || 3600000);
-          } else {
-            btnMethodSMS.disabled = false;
-            btnMethodSMS.classList.remove("m3-btn-disabled");
-          }
+      if (btnMethod2fa) btnMethod2fa.classList.toggle("hidden", !has2fa);
+      if (btnMethodRecoveryEmail) btnMethodRecoveryEmail.classList.toggle("hidden", !hasRecEmail);
+      if (btnMethodSms) btnMethodSms.classList.toggle("hidden", !hasPhone);
+
+      if (smsExhausted && btnMethodSms) {
+        btnMethodSms.disabled = true;
+        if (smsQuotaTimerText) {
+          smsQuotaTimerText.classList.remove("hidden");
+          startCountdownTimer(smsQuotaTimerText, resetAt, dict.smsQuotaWaitLabel || "Available in: {time}", () => {
+            btnMethodSms.disabled = false;
+            smsQuotaTimerText.classList.add("hidden");
+          });
         }
+      } else if (btnMethodSms) {
+        btnMethodSms.disabled = false;
+        if (smsQuotaTimerText) smsQuotaTimerText.classList.add("hidden");
       }
     } catch (err) {
-      showBanner(errBanner, dict.errNetwork || "Network error");
+      showBanner(errorBanner, dict.errNetwork || "Network error");
     }
   });
 
-  if (btnMethod2FA) {
-    btnMethod2FA.addEventListener("click", () => {
-      hideBanner(errBanner);
-      selectedMethod = "2fa";
-      activeConfirmationResult = null;
-      optionsBox.classList.add("hidden");
-      resetForm.classList.remove("hidden");
-    });
-  }
+  async function selectRecoveryMethod(method) {
+    hideBanner(errorBanner);
+    hideBanner(successBanner);
+    const dict = getDict();
+    selectedMethod = method;
 
-  if (btnMethodRecoveryEmail) {
-    btnMethodRecoveryEmail.addEventListener("click", async () => {
-      hideBanner(errBanner);
-      const dict = getDict();
-      selectedMethod = "recovery_email";
-      activeConfirmationResult = null;
-      btnMethodRecoveryEmail.disabled = true;
+    if (method === "2fa") {
+      activeSmsConfirmation = null;
+      if (methodsView) methodsView.classList.add("hidden");
+      if (resetForm) resetForm.classList.remove("hidden");
+      return;
+    }
 
+    if (method === "recovery_email") {
+      activeSmsConfirmation = null;
+      if (btnMethodRecoveryEmail) btnMethodRecoveryEmail.disabled = true;
       try {
         const res = await fetch(`${WORKER_URL}/auth/send-recovery-code`, {
           method: "POST",
@@ -654,112 +714,135 @@ function initForgotPage() {
           body: JSON.stringify({ email: targetEmail, method: "recovery_email" })
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) {
-          showBanner(errBanner, data.error || dict.errNetwork);
+        if (!res.ok || !data.success) {
+          showBanner(errorBanner, data.error || dict.errNetwork || "Failed to send email code");
           return;
         }
-        optionsBox.classList.add("hidden");
-        resetForm.classList.remove("hidden");
-        showBanner(successBanner, dict.recoveryCodeSent || "Verification code sent.");
+        if (methodsView) methodsView.classList.add("hidden");
+        if (resetForm) resetForm.classList.remove("hidden");
+        showBanner(successBanner, dict.recoveryCodeSent || "Code sent to your recovery email.");
       } catch (err) {
-        showBanner(errBanner, dict.errNetwork || "Network error");
+        showBanner(errorBanner, dict.errNetwork || "Network error");
       } finally {
-        btnMethodRecoveryEmail.disabled = false;
+        if (btnMethodRecoveryEmail) btnMethodRecoveryEmail.disabled = false;
       }
+      return;
+    }
+
+    if (method === "sms") {
+      if (!targetPhone) {
+        showBanner(errorBanner, dict.errPhoneInvalid || "No phone number linked to this account.");
+        return;
+      }
+      if (btnMethodSms) btnMethodSms.disabled = true;
+      try {
+        activeSmsConfirmation = await sendFirebaseBrowserSms(targetPhone);
+        if (methodsView) methodsView.classList.add("hidden");
+        if (resetForm) resetForm.classList.remove("hidden");
+        showBanner(successBanner, dict.smsSentSuccess || "SMS verification code sent to your phone.");
+      } catch (fbErr) {
+        const code = (fbErr && fbErr.code) || "";
+        if (code.includes("too-many-requests") || code.includes("quota-exceeded")) {
+          if (btnMethodSms) btnMethodSms.disabled = true;
+          if (smsQuotaTimerText) {
+            smsQuotaTimerText.classList.remove("hidden");
+            const resetAt = Date.now() + 24 * 60 * 60 * 1000;
+            startCountdownTimer(smsQuotaTimerText, resetAt, dict.smsQuotaWaitLabel || "Available in: {time}", () => {
+              btnMethodSms.disabled = false;
+              smsQuotaTimerText.classList.add("hidden");
+            });
+          }
+          showBanner(errorBanner, dict.errFirebaseLimit || "Daily SMS quota exceeded. Try again later.");
+        } else {
+          if (btnMethodSms) btnMethodSms.disabled = false;
+          showBanner(errorBanner, fbErr.message || dict.errNetwork || "Failed to send SMS");
+        }
+      }
+    }
+  }
+
+  if (btnMethod2fa) btnMethod2fa.addEventListener("click", () => selectRecoveryMethod("2fa"));
+  if (btnMethodRecoveryEmail) btnMethodRecoveryEmail.addEventListener("click", () => selectRecoveryMethod("recovery_email"));
+  if (btnMethodSms) {
+    btnMethodSms.addEventListener("click", () => {
+      if (!btnMethodSms.disabled) selectRecoveryMethod("sms");
     });
   }
 
-  if (btnMethodSMS) {
-    btnMethodSMS.addEventListener("click", async () => {
-      hideBanner(errBanner);
+  if (resetForm) {
+    resetForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideBanner(errorBanner);
+      hideBanner(successBanner);
       const dict = getDict();
-      if (!targetPhone) {
-        showBanner(errBanner, dict.errPhoneInvalid || "No phone linked to this account.");
+
+      const code = verifyCodeInput.value.trim();
+      const newPassword = newPassInput.value;
+      const confirmPassword = confirmPassInput.value;
+
+      if (!code || !newPassword || !confirmPassword) {
+        showBanner(errorBanner, dict.errRequired || "All fields are required.");
         return;
       }
-      selectedMethod = "sms";
-      btnMethodSMS.disabled = true;
+
+      if (!isValidPassword(newPassword)) {
+        showBanner(errorBanner, dict.errPassInvalid || "Invalid password format.");
+        return;
+      }
+
+      if (newPassword !== confirmPassword) {
+        showBanner(errorBanner, dict.errPassMismatch || "Passwords do not match.");
+        return;
+      }
+
+      if (btnConfirmReset) btnConfirmReset.disabled = true;
 
       try {
-        activeConfirmationResult = await sendFirebaseSmsCode(targetPhone);
-        optionsBox.classList.add("hidden");
-        resetForm.classList.remove("hidden");
-        showBanner(successBanner, dict.smsSentSuccess || "SMS code sent to your phone.");
-      } catch (err) {
-        const code = (err && err.code) || "";
-        if (code.includes("too-many-requests") || code.includes("quota-exceeded")) {
-          const limitInfo = await reportFirebaseQuotaExhausted();
-          btnMethodSMS.disabled = true;
-          btnMethodSMS.classList.add("m3-btn-disabled");
-          startSmsCountdown(limitInfo.msUntilReset || 3600000);
-          showBanner(errBanner, dict.errFirebaseLimit || "Daily SMS quota reached. Try again later.");
-        } else {
-          btnMethodSMS.disabled = false;
-          showBanner(errBanner, err.message || dict.errNetwork || "Failed to send SMS.");
+        let firebaseIdToken = "";
+        if (selectedMethod === "sms") {
+          if (!activeSmsConfirmation) {
+            showBanner(errorBanner, dict.errInvalidCode || "Please request an SMS code first.");
+            return;
+          }
+          try {
+            const credResult = await activeSmsConfirmation.confirm(code);
+            firebaseIdToken = await credResult.user.getIdToken();
+          } catch (confirmErr) {
+            showBanner(errorBanner, dict.errInvalidCode || "Invalid SMS code.");
+            return;
+          }
         }
+
+        const res = await fetch(`${WORKER_URL}/auth/reset-password`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: targetEmail,
+            method: selectedMethod,
+            code,
+            newPassword,
+            firebaseIdToken
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || !data.success) {
+          showBanner(errorBanner, data.error || dict.errInvalidCode || "Failed to reset password.");
+          return;
+        }
+
+        resetForm.classList.add("hidden");
+        showBanner(successBanner, dict.successPasswordReset || "Password updated successfully!");
+      } catch (err) {
+        showBanner(errorBanner, dict.errNetwork || "Network error");
+      } finally {
+        if (btnConfirmReset) btnConfirmReset.disabled = false;
       }
     });
   }
-
-  resetForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideBanner(errBanner);
-    hideBanner(successBanner);
-    const dict = getDict();
-
-    const code = resetCodeInput.value.trim();
-    const newPass = newPassInput.value;
-    const confirmPass = confirmPassInput.value;
-
-    if (!isValidPassword(newPass)) {
-      showBanner(errBanner, dict.errPassInvalid || "Invalid password format.");
-      return;
-    }
-    if (newPass !== confirmPass) {
-      showBanner(errBanner, dict.errPassMismatch || "Passwords do not match.");
-      return;
-    }
-
-    btnConfirmReset.disabled = true;
-    try {
-      let firebaseIdToken = "";
-      if (selectedMethod === "sms") {
-        if (!activeConfirmationResult) {
-          showBanner(errBanner, dict.errInvalidCode || "Please request SMS code first.");
-          return;
-        }
-        const userCred = await activeConfirmationResult.confirm(code);
-        firebaseIdToken = await userCred.user.getIdToken();
-      }
-
-      const res = await fetch(`${WORKER_URL}/auth/reset-password`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: targetEmail,
-          method: selectedMethod,
-          code,
-          firebaseIdToken,
-          newPassword: newPass
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        showBanner(errBanner, data.error || dict.errInvalidCode || "Failed to reset password.");
-        return;
-      }
-
-      resetForm.classList.add("hidden");
-      showBanner(successBanner, dict.passwordResetSuccess || "Password updated successfully!");
-    } catch (err) {
-      showBanner(errBanner, err.message || dict.errInvalidCode || "Invalid verification code.");
-    } finally {
-      btnConfirmReset.disabled = false;
-    }
-  });
 }
 
-function initDeletePage() {
+function initDeleteAccountPage() {
   const authForm = document.getElementById("deleteAuthForm");
   if (!authForm) return;
 
@@ -767,33 +850,39 @@ function initDeletePage() {
   const passInput = document.getElementById("deletePassword");
   const extraForm = document.getElementById("deleteExtraSecurityForm");
   const extraPrompt = document.getElementById("extraSecurityPrompt");
-  const extraCodeInput = document.getElementById("deleteSecurityCode");
+  const securityCodeInput = document.getElementById("deleteSecurityCode");
   const confirmView = document.getElementById("deleteConfirmView");
   const btnCancelDelete = document.getElementById("btnCancelDelete");
   const btnConfirmFinalDelete = document.getElementById("btnConfirmFinalDelete");
-  const errBanner = document.getElementById("deleteError");
+  const errorBanner = document.getElementById("deleteError");
   const successBanner = document.getElementById("deleteSuccess");
 
   let deleteSessionToken = "";
-  let extraMethod = "";
+  let requiredExtraMethod = "";
 
   authForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    hideBanner(errBanner);
+    hideBanner(errorBanner);
     const dict = getDict();
+
+    const email = emailInput.value.trim().toLowerCase();
+    const password = passInput.value;
+
+    if (!email || !password) {
+      showBanner(errorBanner, dict.errRequired || "Email and password required.");
+      return;
+    }
 
     try {
       const res = await fetch(`${WORKER_URL}/auth/delete-init`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: emailInput.value.trim().toLowerCase(),
-          password: passInput.value
-        })
+        body: JSON.stringify({ email, password })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        showBanner(errBanner, data.error || dict.errInvalidCredentials || "Invalid credentials.");
+
+      if (!res.ok || !data.success) {
+        showBanner(errorBanner, data.error || dict.errInvalidCredentials || "Invalid email or password.");
         return;
       }
 
@@ -801,31 +890,48 @@ function initDeletePage() {
       authForm.classList.add("hidden");
 
       if (data.requiresExtraVerification) {
-        extraMethod = data.extraMethod;
-        if (extraPrompt) extraPrompt.textContent = data.promptMessage || "";
-        if (extraMethod === "sms" && data.phone) {
-          activeConfirmationResult = await sendFirebaseSmsCode(data.phone);
+        requiredExtraMethod = data.extraMethod;
+        if (extraPrompt) {
+          extraPrompt.textContent = data.extraMethod === "2fa"
+            ? (dict.promptEnter2faDelete || "Enter 6-digit 2FA code")
+            : data.extraMethod === "sms"
+              ? (dict.promptEnterSmsDelete || "Enter SMS code sent to your phone")
+              : (dict.promptEnterEmailCodeDelete || "Enter code sent to recovery email");
         }
-        extraForm.classList.remove("hidden");
+        if (data.extraMethod === "sms" && data.phone) {
+          try {
+            activeSmsConfirmation = await sendFirebaseBrowserSms(data.phone);
+          } catch (smsErr) {
+            showBanner(errorBanner, smsErr.message || dict.errNetwork);
+            authForm.classList.remove("hidden");
+            return;
+          }
+        }
+        if (extraForm) extraForm.classList.remove("hidden");
       } else {
-        confirmView.classList.remove("hidden");
+        if (confirmView) confirmView.classList.remove("hidden");
       }
     } catch (err) {
-      showBanner(errBanner, err.message || dict.errNetwork || "Network error");
+      showBanner(errorBanner, dict.errNetwork || "Network error");
     }
   });
 
   if (extraForm) {
     extraForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      hideBanner(errBanner);
+      hideBanner(errorBanner);
       const dict = getDict();
-      const code = extraCodeInput.value.trim();
+      const code = securityCodeInput.value.trim();
+
+      if (!code) {
+        showBanner(errorBanner, dict.errRequired || "Verification code required.");
+        return;
+      }
 
       try {
         let firebaseIdToken = "";
-        if (extraMethod === "sms" && activeConfirmationResult) {
-          const cred = await activeConfirmationResult.confirm(code);
+        if (requiredExtraMethod === "sms" && activeSmsConfirmation) {
+          const cred = await activeSmsConfirmation.confirm(code);
           firebaseIdToken = await cred.user.getIdToken();
         }
 
@@ -839,14 +945,14 @@ function initDeletePage() {
           })
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) {
-          showBanner(errBanner, data.error || dict.errInvalidCode || "Invalid code.");
+        if (!res.ok || !data.success) {
+          showBanner(errorBanner, data.error || dict.errInvalidCode || "Invalid verification code.");
           return;
         }
         extraForm.classList.add("hidden");
-        confirmView.classList.remove("hidden");
+        if (confirmView) confirmView.classList.remove("hidden");
       } catch (err) {
-        showBanner(errBanner, err.message || dict.errInvalidCode || "Invalid verification code.");
+        showBanner(errorBanner, dict.errInvalidCode || "Invalid verification code.");
       }
     });
   }
@@ -859,7 +965,7 @@ function initDeletePage() {
 
   if (btnConfirmFinalDelete) {
     btnConfirmFinalDelete.addEventListener("click", async () => {
-      hideBanner(errBanner);
+      hideBanner(errorBanner);
       const dict = getDict();
       btnConfirmFinalDelete.disabled = true;
 
@@ -870,14 +976,16 @@ function initDeletePage() {
           body: JSON.stringify({ deleteToken: deleteSessionToken })
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) {
-          showBanner(errBanner, data.error || dict.errNetwork);
+
+        if (!res.ok || !data.success) {
+          showBanner(errorBanner, data.error || dict.errInvalidCode || "Failed to delete account.");
           return;
         }
-        confirmView.classList.add("hidden");
-        showBanner(successBanner, dict.deleteScheduledSuccess || "Account moved to 15-day soft deletion.");
+
+        if (confirmView) confirmView.classList.add("hidden");
+        showBanner(successBanner, dict.successSoftDeleted || "Account scheduled for permanent deletion in 15 days.");
       } catch (err) {
-        showBanner(errBanner, dict.errNetwork || "Network error");
+        showBanner(errorBanner, dict.errNetwork || "Network error");
       } finally {
         btnConfirmFinalDelete.disabled = false;
       }
@@ -885,236 +993,291 @@ function initDeletePage() {
   }
 }
 
-function initRecoverPage() {
+function initRecoverAccountPage() {
   const choiceView = document.getElementById("recoverChoiceView");
   if (!choiceView) return;
 
   const btnChooseTheft = document.getElementById("btnChooseTheft");
-  const btnChooseDeletion = document.getElementById("btnChooseDeletion");
-  const theftFlow = document.getElementById("recoverTheftFlow");
-  const deletionFlow = document.getElementById("recoverDeletionFlow");
-  const errBanner = document.getElementById("recoverError");
+  const btnChooseDeleted = document.getElementById("btnChooseDeleted");
+  const theftFlowView = document.getElementById("theftFlowView");
+  const deletedFlowView = document.getElementById("deletedFlowView");
+  const errorBanner = document.getElementById("recoverError");
   const successBanner = document.getElementById("recoverSuccess");
 
   const theftSendSmsForm = document.getElementById("theftSendSmsForm");
   const theftEmail = document.getElementById("theftEmail");
-  const theftVerifyForm = document.getElementById("theftVerifyForm");
+  const theftCompleteForm = document.getElementById("theftCompleteForm");
   const theftSmsCode = document.getElementById("theftSmsCode");
-  const theftNewPass = document.getElementById("theftNewPassword");
-  const theftNewCloudPass = document.getElementById("theftNewCloudPassword");
+  const theftNewPass = document.getElementById("theftNewPass");
+  const theftNewCloudPass = document.getElementById("theftNewCloudPass");
 
-  const deletionCheckForm = document.getElementById("deletionCheckForm");
-  const deletionEmail = document.getElementById("deletionEmail");
-  const deletionMethodsBox = document.getElementById("deletionMethodsBox");
-  const deletionVerifyForm = document.getElementById("deletionVerifyForm");
-  const deletionVerifyCode = document.getElementById("deletionVerifyCode");
+  const deletedLookupForm = document.getElementById("deletedLookupForm");
+  const deletedEmail = document.getElementById("deletedEmail");
+  const deletedMethodsBox = document.getElementById("deletedMethodsBox");
+  const btnDeleted2fa = document.getElementById("btnDeleted2fa");
+  const btnDeletedRecoveryEmail = document.getElementById("btnDeletedRecoveryEmail");
+  const btnDeletedPassword = document.getElementById("btnDeletedPassword");
+  const deletedVerifyForm = document.getElementById("deletedVerifyForm");
+  const deletedSecretInput = document.getElementById("deletedSecretInput");
 
-  let selectedDeletionMethod = "";
+  let deletedVerifyMethod = "";
 
   btnChooseTheft.addEventListener("click", () => {
-    hideBanner(errBanner);
+    hideBanner(errorBanner);
     choiceView.classList.add("hidden");
-    theftFlow.classList.remove("hidden");
+    if (theftFlowView) theftFlowView.classList.remove("hidden");
   });
 
-  btnChooseDeletion.addEventListener("click", () => {
-    hideBanner(errBanner);
+  btnChooseDeleted.addEventListener("click", () => {
+    hideBanner(errorBanner);
     choiceView.classList.add("hidden");
-    deletionFlow.classList.remove("hidden");
+    if (deletedFlowView) deletedFlowView.classList.remove("hidden");
   });
 
-  theftSendSmsForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideBanner(errBanner);
-    const dict = getDict();
-    const email = theftEmail.value.trim().toLowerCase();
+  if (theftNewPass) {
+    theftNewPass.addEventListener("input", () => {
+      theftNewPass.value = theftNewPass.value.replace(/[^A-Za-z0-9@#$_&]/g, "");
+    });
+  }
+  if (theftNewCloudPass) {
+    theftNewCloudPass.addEventListener("input", () => {
+      theftNewCloudPass.value = theftNewCloudPass.value.replace(/[^A-Za-z0-9@#$_&]/g, "");
+    });
+  }
 
-    try {
-      const res = await fetch(`${WORKER_URL}/auth/recovery-options`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error || !data.phone) {
-        showBanner(errBanner, data.error || dict.errAccountNotFound || "Account or phone not found.");
-        return;
-      }
-
-      activeConfirmationResult = await sendFirebaseSmsCode(data.phone);
-      theftSendSmsForm.classList.add("hidden");
-      theftVerifyForm.classList.remove("hidden");
-      showBanner(successBanner, dict.smsSentSuccess || "SMS code sent.");
-    } catch (err) {
-      const code = (err && err.code) || "";
-      if (code.includes("too-many-requests") || code.includes("quota-exceeded")) {
-        await reportFirebaseQuotaExhausted();
-        showBanner(errBanner, dict.errFirebaseLimit || "Daily SMS limit reached.");
-      } else {
-        showBanner(errBanner, err.message || dict.errNetwork);
-      }
-    }
-  });
-
-  theftVerifyForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideBanner(errBanner);
-    hideBanner(successBanner);
-    const dict = getDict();
-
-    const code = theftSmsCode.value.trim();
-    const newPass = theftNewPass.value;
-    const newCloudPass = theftNewCloudPass.value;
-
-    if (!isValidPassword(newPass) || !isValidPassword(newCloudPass)) {
-      showBanner(errBanner, dict.errPassInvalid || "Invalid password format.");
-      return;
-    }
-
-    try {
-      if (!activeConfirmationResult) {
-        showBanner(errBanner, dict.errInvalidCode || "Request SMS code first.");
-        return;
-      }
-      const cred = await activeConfirmationResult.confirm(code);
-      const firebaseIdToken = await cred.user.getIdToken();
-
-      const res = await fetch(`${WORKER_URL}/auth/recover-theft`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: theftEmail.value.trim().toLowerCase(),
-          firebaseIdToken,
-          newPassword: newPass,
-          newCloudPassword: newCloudPass
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        showBanner(errBanner, data.error || dict.errNetwork);
-        return;
-      }
-
-      theftVerifyForm.classList.add("hidden");
-      showBanner(successBanner, dict.theftRecoverSuccess || "Account secured and recovered!");
-    } catch (err) {
-      showBanner(errBanner, err.message || dict.errInvalidCode);
-    }
-  });
-
-  deletionCheckForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideBanner(errBanner);
-    const dict = getDict();
-    const email = deletionEmail.value.trim().toLowerCase();
-
-    try {
-      const res = await fetch(`${WORKER_URL}/auth/recover-deletion-check`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        showBanner(errBanner, dict.errNotInSoftDelete || data.error || "Account is not in the 15-day soft deletion folder.");
-        return;
-      }
-
-      deletionCheckForm.classList.add("hidden");
-      deletionMethodsBox.classList.remove("hidden");
-    } catch (err) {
-      showBanner(errBanner, dict.errNetwork || "Network error");
-    }
-  });
-
-  document.querySelectorAll(".del-method-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      hideBanner(errBanner);
+  if (theftSendSmsForm) {
+    theftSendSmsForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideBanner(errorBanner);
       const dict = getDict();
-      selectedDeletionMethod = btn.getAttribute("data-method");
-      const email = deletionEmail.value.trim().toLowerCase();
+      const email = theftEmail.value.trim().toLowerCase();
 
-      if (selectedDeletionMethod === "recovery_email") {
-        await fetch(`${WORKER_URL}/auth/send-recovery-code`, {
+      if (!email) {
+        showBanner(errorBanner, dict.errRequired || "Email is required.");
+        return;
+      }
+
+      try {
+        const res = await fetch(`${WORKER_URL}/auth/recovery-options`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, method: "recovery_email" })
+          body: JSON.stringify({ email })
         });
-        showBanner(successBanner, dict.recoveryCodeSent || "Code sent to recovery email.");
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || !data.success || !data.phone) {
+          showBanner(errorBanner, data.error || dict.errAccountNotFound || "Account or phone not found.");
+          return;
+        }
+
+        try {
+          activeSmsConfirmation = await sendFirebaseBrowserSms(data.phone);
+        } catch (fbErr) {
+          showBanner(errorBanner, fbErr.message || dict.errNetwork || "Failed to send SMS");
+          return;
+        }
+
+        theftSendSmsForm.classList.add("hidden");
+        if (theftCompleteForm) theftCompleteForm.classList.remove("hidden");
+        showBanner(successBanner, dict.smsSentSuccess || "SMS code sent to your phone.");
+      } catch (err) {
+        showBanner(errorBanner, dict.errNetwork || "Network error");
       }
-
-      deletionMethodsBox.classList.add("hidden");
-      deletionVerifyForm.classList.remove("hidden");
     });
-  });
+  }
 
-  deletionVerifyForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideBanner(errBanner);
-    hideBanner(successBanner);
-    const dict = getDict();
+  if (theftCompleteForm) {
+    theftCompleteForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideBanner(errorBanner);
+      hideBanner(successBanner);
+      const dict = getDict();
 
-    try {
-      const res = await fetch(`${WORKER_URL}/auth/recover-deletion-confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: deletionEmail.value.trim().toLowerCase(),
-          method: selectedDeletionMethod,
-          code: deletionVerifyCode.value.trim()
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        showBanner(errBanner, data.error || dict.errInvalidCode);
+      const email = theftEmail.value.trim().toLowerCase();
+      const smsCode = theftSmsCode.value.trim();
+      const newPassword = theftNewPass.value;
+      const newCloudPassword = theftNewCloudPass.value;
+
+      if (!smsCode || !newPassword || !newCloudPassword) {
+        showBanner(errorBanner, dict.errRequired || "All fields required.");
         return;
       }
-      deletionVerifyForm.classList.add("hidden");
-      showBanner(successBanner, dict.deletionRecoverSuccess || "Account restored successfully!");
-    } catch (err) {
-      showBanner(errBanner, dict.errNetwork || "Network error");
+
+      if (!isValidPassword(newPassword) || !isValidPassword(newCloudPassword)) {
+        showBanner(errorBanner, dict.errPassInvalid || "Invalid password format.");
+        return;
+      }
+
+      try {
+        if (!activeSmsConfirmation) {
+          showBanner(errorBanner, dict.errInvalidCode || "Request SMS code first.");
+          return;
+        }
+        const credResult = await activeSmsConfirmation.confirm(smsCode);
+        const firebaseIdToken = await credResult.user.getIdToken();
+
+        const res = await fetch(`${WORKER_URL}/auth/recover-theft`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, newPassword, newCloudPassword, firebaseIdToken })
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || !data.success) {
+          showBanner(errorBanner, data.error || dict.errInvalidCode || "Recovery failed.");
+          return;
+        }
+
+        theftCompleteForm.classList.add("hidden");
+        showBanner(successBanner, dict.successTheftRecovered || "Account recovered and secured!");
+      } catch (err) {
+        showBanner(errorBanner, err.message || dict.errInvalidCode || "Invalid SMS code.");
+      }
+    });
+  }
+
+  if (deletedLookupForm) {
+    deletedLookupForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideBanner(errorBanner);
+      const dict = getDict();
+      const email = deletedEmail.value.trim().toLowerCase();
+
+      if (!email) {
+        showBanner(errorBanner, dict.errRequired || "Email is required.");
+        return;
+      }
+
+      try {
+        const res = await fetch(`${WORKER_URL}/auth/recover-deletion-check`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email })
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || !data.success) {
+          showBanner(errorBanner, dict.errNotInTrash || data.error || "Account is not in soft deletion folder.");
+          return;
+        }
+
+        deletedLookupForm.classList.add("hidden");
+        if (deletedMethodsBox) deletedMethodsBox.classList.remove("hidden");
+        if (btnDeleted2fa) btnDeleted2fa.classList.toggle("hidden", !(data.has2fa || data.has2FA));
+        if (btnDeletedRecoveryEmail) btnDeletedRecoveryEmail.classList.toggle("hidden", !data.hasRecoveryEmail);
+        if (btnDeletedPassword) btnDeletedPassword.classList.remove("hidden");
+      } catch (err) {
+        showBanner(errorBanner, dict.errNetwork || "Network error");
+      }
+    });
+  }
+
+  async function chooseDeletedMethod(method) {
+    hideBanner(errorBanner);
+    const dict = getDict();
+    deletedVerifyMethod = method;
+    if (method === "recovery_email") {
+      await fetch(`${WORKER_URL}/auth/send-recovery-code`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: deletedEmail.value.trim().toLowerCase(), method: "recovery_email" })
+      }).catch(() => {});
+      showBanner(successBanner, dict.recoveryCodeSent || "Code sent to recovery email.");
     }
-  });
+    if (deletedMethodsBox) deletedMethodsBox.classList.add("hidden");
+    if (deletedVerifyForm) deletedVerifyForm.classList.remove("hidden");
+  }
+
+  if (btnDeleted2fa) btnDeleted2fa.addEventListener("click", () => chooseDeletedMethod("2fa"));
+  if (btnDeletedRecoveryEmail) btnDeletedRecoveryEmail.addEventListener("click", () => chooseDeletedMethod("recovery_email"));
+  if (btnDeletedPassword) btnDeletedPassword.addEventListener("click", () => chooseDeletedMethod("password"));
+
+  if (deletedVerifyForm) {
+    deletedVerifyForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideBanner(errorBanner);
+      hideBanner(successBanner);
+      const dict = getDict();
+      const secret = deletedSecretInput.value.trim();
+
+      if (!secret) {
+        showBanner(errorBanner, dict.errRequired || "Verification input required.");
+        return;
+      }
+
+      try {
+        const res = await fetch(`${WORKER_URL}/auth/recover-deletion-confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: deletedEmail.value.trim().toLowerCase(),
+            method: deletedVerifyMethod,
+            code: secret
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || !data.success) {
+          showBanner(errorBanner, data.error || dict.errInvalidCode || "Invalid credentials.");
+          return;
+        }
+
+        deletedVerifyForm.classList.add("hidden");
+        showBanner(successBanner, dict.successDeletedRecovered || "Account restored successfully!");
+      } catch (err) {
+        showBanner(errorBanner, dict.errNetwork || "Network error");
+      }
+    });
+  }
 }
 
-function initReviewPage() {
+function initReviewAccountPage() {
   const reviewForm = document.getElementById("reviewForm");
   if (!reviewForm) return;
 
   const reviewEmail = document.getElementById("reviewEmail");
-  const errBanner = document.getElementById("reviewError");
-  const successBanner = document.getElementById("reviewSuccess");
   const btnSubmitReview = document.getElementById("btnSubmitReview");
+  const errorBanner = document.getElementById("reviewError");
+  const successBanner = document.getElementById("reviewSuccess");
 
   reviewForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    hideBanner(errBanner);
+    hideBanner(errorBanner);
     hideBanner(successBanner);
     const dict = getDict();
+    const email = reviewEmail.value.trim().toLowerCase();
 
-    btnSubmitReview.disabled = true;
+    if (!email) {
+      showBanner(errorBanner, dict.errRequired || "Email is required.");
+      return;
+    }
+
+    if (btnSubmitReview) btnSubmitReview.disabled = true;
+
     try {
       const res = await fetch(`${WORKER_URL}/auth/request-review`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: reviewEmail.value.trim().toLowerCase() })
+        body: JSON.stringify({ email })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        showBanner(errBanner, data.error || dict.errAccountNotFound);
+
+      if (!res.ok || !data.success) {
+        showBanner(errorBanner, data.error || dict.errAccountNotFound || "Account not found.");
         return;
       }
+
       reviewForm.reset();
-      showBanner(successBanner, dict.reviewSentSuccess || "Review request and activity report sent to developer.");
+      showBanner(successBanner, dict.successReviewSubmitted || "Review request sent to developer.");
     } catch (err) {
-      showBanner(errBanner, dict.errNetwork || "Network error");
+      showBanner(errorBanner, dict.errNetwork || "Network error");
     } finally {
-      btnSubmitReview.disabled = false;
+      if (btnSubmitReview) btnSubmitReview.disabled = false;
     }
   });
 }
 
-function initTransferPage() {
+function initTransferOwnershipPage() {
   const initForm = document.getElementById("transferInitForm");
   if (!initForm) return;
 
@@ -1123,129 +1286,140 @@ function initTransferPage() {
   const verifyForm = document.getElementById("transferVerifyForm");
   const oldCodeInput = document.getElementById("oldOwnerSmsCode");
   const newCodeInput = document.getElementById("newOwnerSmsCode");
-  const errBanner = document.getElementById("transferError");
+  const btnStart = document.getElementById("btnStartTransfer");
+  const btnConfirm = document.getElementById("btnConfirmTransfer");
+  const errorBanner = document.getElementById("transferError");
   const successBanner = document.getElementById("transferSuccess");
-  const btnStartTransfer = document.getElementById("btnStartTransfer");
-  const btnConfirmTransfer = document.getElementById("btnConfirmTransfer");
 
   let targetEmail = "";
   let cleanNewPhone = "";
 
   initForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    hideBanner(errBanner);
+    hideBanner(errorBanner);
     hideBanner(successBanner);
     const dict = getDict();
 
     targetEmail = emailInput.value.trim().toLowerCase();
     cleanNewPhone = normalizePhone(newPhoneInput.value);
 
-    if (!targetEmail || !cleanNewPhone.startsWith("+")) {
-      showBanner(errBanner, dict.errPhoneInvalid || "Enter valid email and international phone number.");
+    if (!targetEmail || !cleanNewPhone) {
+      showBanner(errorBanner, dict.errRequired || "All fields are required.");
       return;
     }
 
-    btnStartTransfer.disabled = true;
+    if (!/^\+[0-9]{8,15}$/.test(cleanNewPhone)) {
+      showBanner(errorBanner, dict.errPhoneInvalid || "Enter valid international phone number.");
+      return;
+    }
+
+    if (btnStart) btnStart.disabled = true;
+
     try {
-      const checkRes = await fetch(`${WORKER_URL}/auth/transfer-check`, {
+      const res = await fetch(`${WORKER_URL}/auth/transfer-check`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: targetEmail, newPhone: cleanNewPhone })
       });
-      const checkData = await checkRes.json().catch(() => ({}));
+      const data = await res.json().catch(() => ({}));
 
-      if (!checkRes.ok || checkData.error) {
-        if (checkData.code === "PHONE_IN_USE") {
-          showBanner(errBanner, dict.errTransferPhoneInUse || "Cannot transfer: this phone number is already used.");
-        } else if (checkData.code === "SMS_LIMIT") {
-          const timeStr = formatCountdown(checkData.msUntilReset || 3600000);
-          showBanner(errBanner, (dict.errTransferSmsLimit || "Action unavailable today. Return after {time}").replace("{time}", timeStr));
+      if (!res.ok || !data.success) {
+        if (data.code === "SMS_LIMIT") {
+          const msg = (dict.errTransferQuotaExhausted || "Unavailable today. Return after {time}").replace(
+            "{time}",
+            formatRemainingTime(data.msUntilReset || 3600000)
+          );
+          showBanner(errorBanner, msg);
+        } else if (data.code === "PHONE_IN_USE") {
+          showBanner(errorBanner, dict.errTransferNewPhoneUsed || "Phone number already used in another account.");
         } else {
-          showBanner(errBanner, checkData.error || dict.errAccountNotFound);
+          showBanner(errorBanner, data.error || dict.errAccountNotFound || "Account not found.");
         }
         return;
       }
 
-      transferOldConfirmation = await sendFirebaseSmsCode(checkData.oldPhone);
-      transferNewConfirmation = await sendFirebaseSmsCode(cleanNewPhone);
+      try {
+        activeOldOwnerConfirmation = await sendFirebaseBrowserSms(data.oldPhone);
+        activeNewOwnerConfirmation = await sendFirebaseBrowserSms(cleanNewPhone);
+      } catch (fbErr) {
+        showBanner(errorBanner, fbErr.message || dict.errNetwork || "Failed to send SMS.");
+        return;
+      }
 
       initForm.classList.add("hidden");
-      verifyForm.classList.remove("hidden");
-      showBanner(successBanner, dict.transferCodesSent || "SMS codes sent to both old and new phone numbers.");
+      if (verifyForm) verifyForm.classList.remove("hidden");
+      showBanner(successBanner, dict.transferCodesSent || "SMS codes sent to old and new numbers.");
     } catch (err) {
-      const code = (err && err.code) || "";
-      if (code.includes("too-many-requests") || code.includes("quota-exceeded")) {
-        const limitInfo = await reportFirebaseQuotaExhausted();
-        const timeStr = formatCountdown(limitInfo.msUntilReset || 3600000);
-        showBanner(errBanner, (dict.errTransferSmsLimit || "Action unavailable today. Return after {time}").replace("{time}", timeStr));
-      } else {
-        showBanner(errBanner, err.message || dict.errNetwork);
-      }
+      showBanner(errorBanner, dict.errNetwork || "Network error");
     } finally {
-      btnStartTransfer.disabled = false;
+      if (btnStart) btnStart.disabled = false;
     }
   });
 
-  verifyForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideBanner(errBanner);
-    hideBanner(successBanner);
-    const dict = getDict();
+  if (verifyForm) {
+    verifyForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideBanner(errorBanner);
+      hideBanner(successBanner);
+      const dict = getDict();
 
-    btnConfirmTransfer.disabled = true;
-    try {
-      if (!transferOldConfirmation || !transferNewConfirmation) {
-        showBanner(errBanner, dict.errInvalidCode || "Request codes first.");
+      const oldCode = oldCodeInput.value.trim();
+      const newCode = newCodeInput.value.trim();
+
+      if (!oldCode || !newCode) {
+        showBanner(errorBanner, dict.errRequired || "Both verification codes are required.");
         return;
       }
 
-      const oldCred = await transferOldConfirmation.confirm(oldCodeInput.value.trim());
-      const oldIdToken = await oldCred.user.getIdToken();
+      if (btnConfirm) btnConfirm.disabled = true;
 
-      const newCred = await transferNewConfirmation.confirm(newCodeInput.value.trim());
-      const newIdToken = await newCred.user.getIdToken();
+      try {
+        if (!activeOldOwnerConfirmation || !activeNewOwnerConfirmation) {
+          showBanner(errorBanner, dict.errInvalidCode || "Request SMS codes first.");
+          return;
+        }
 
-      const res = await fetch(`${WORKER_URL}/auth/transfer-confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: targetEmail,
-          newPhone: cleanNewPhone,
-          oldIdToken,
-          newIdToken
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        showBanner(errBanner, data.error || dict.errNetwork);
-        return;
+        const oldCred = await activeOldOwnerConfirmation.confirm(oldCode);
+        const oldIdToken = await oldCred.user.getIdToken();
+
+        const newCred = await activeNewOwnerConfirmation.confirm(newCode);
+        const newIdToken = await newCred.user.getIdToken();
+
+        const res = await fetch(`${WORKER_URL}/auth/transfer-confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: targetEmail,
+            newPhone: cleanNewPhone,
+            oldIdToken,
+            newIdToken
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || !data.success) {
+          showBanner(errorBanner, data.error || dict.errInvalidCode || "Transfer failed.");
+          return;
+        }
+
+        verifyForm.classList.add("hidden");
+        showBanner(successBanner, dict.successTransferComplete || "Account ownership transferred!");
+      } catch (err) {
+        showBanner(errorBanner, err.message || dict.errInvalidCode || "Invalid SMS codes.");
+      } finally {
+        if (btnConfirm) btnConfirm.disabled = false;
       }
-
-      verifyForm.classList.add("hidden");
-      showBanner(successBanner, dict.transferSuccess || "Ownership transferred to new phone number!");
-    } catch (err) {
-      showBanner(errBanner, err.message || dict.errInvalidCode);
-    } finally {
-      btnConfirmTransfer.disabled = false;
-    }
-  });
+    });
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   fetch(WORKER_URL, { method: "GET" }).catch(() => {});
-
-  const langSelect = document.getElementById("langSelect");
-  if (langSelect) {
-    langSelect.addEventListener("change", (e) => {
-      applyGlobalLanguage(e.target.value);
-    });
-  }
-
-  applyGlobalLanguage(currentLang);
+  initLanguageSwitcher();
   initSignupPage();
-  initForgotPage();
-  initDeletePage();
-  initRecoverPage();
-  initReviewPage();
-  initTransferPage();
+  initForgotPasswordPage();
+  initDeleteAccountPage();
+  initRecoverAccountPage();
+  initReviewAccountPage();
+  initTransferOwnershipPage();
 });
