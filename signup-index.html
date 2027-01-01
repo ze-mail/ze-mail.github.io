@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>zenon - Sign Up</title>
+  <link rel="icon" type="image/webp" href="../logo.webp">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+  <header>
+    <div class="header-start">
+      <a href="../" aria-label="zenon">
+        <img src="../logo.webp" alt="zenon" class="brand-logo">
+      </a>
+    </div>
+    <div class="header-center">zenon</div>
+    <div class="header-end">
+      <select id="langSelect" class="lang-select" aria-label="Language">
+        <option value="ar">العربية</option>
+        <option value="en">English</option>
+        <option value="ja">日本語</option>
+        <option value="ru">Русский</option>
+        <option value="es">Español</option>
+        <option value="de">Deutsch</option>
+        <option value="pt">Português</option>
+        <option value="fr">Français</option>
+      </select>
+    </div>
+  </header>
+
+  <main>
+    <div class="m3-card">
+      <div class="step-indicator">
+        <div class="step-dot active" id="dotStep1"></div>
+        <div class="step-dot" id="dotStep2"></div>
+        <div class="step-dot" id="dotStep3"></div>
+      </div>
+
+      <form id="step1Form" novalidate>
+        <div class="card-header">
+          <h1 class="card-title" id="titleStep1">إنشاء بريدك الإلكتروني</h1>
+          <p class="card-subtitle" id="subtitleStep1">أدخل بياناتك الشخصية للمتابعة</p>
+        </div>
+
+        <div id="step1Error" class="status-banner error hidden"></div>
+
+        <div class="field-group">
+          <label class="field-label" for="fullName" id="labelName">الاسم الكامل</label>
+          <input type="text" id="fullName" class="m3-input" required>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="dob" id="labelDob">تاريخ الميلاد</label>
+          <input type="date" id="dob" class="m3-input" required>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="country" id="labelCountry">الدولة</label>
+          <select id="country" class="m3-select" required></select>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="gender" id="labelGender">الجنس</label>
+          <select id="gender" class="m3-select" required>
+            <option value="" disabled selected id="optSelectGender">اختر الجنس</option>
+            <option value="male" id="optMale">ذكر</option>
+            <option value="female" id="optFemale">أنثى</option>
+            <option value="custom" id="optCustom">مخصص</option>
+          </select>
+        </div>
+
+        <div class="field-group hidden" id="customGenderWrap">
+          <label class="field-label" for="customGender" id="labelCustomGender">حدد الجنس</label>
+          <input type="text" id="customGender" class="m3-input">
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="phone" id="labelPhone">رقم الهاتف</label>
+          <input type="tel" id="phone" class="m3-input" dir="ltr" required>
+        </div>
+
+        <div class="btn-row">
+          <button type="submit" class="m3-btn" id="btnNext">التالي</button>
+        </div>
+      </form>
+
+      <form id="step2Form" class="hidden" novalidate>
+        <div class="card-header">
+          <h1 class="card-title" id="titleStep2">اختر عنوان البريد وكلمة المرور</h1>
+          <p class="card-subtitle" id="subtitleStep2">أنشئ بيانات الدخول لحسابك الجديد</p>
+        </div>
+
+        <div id="step2Error" class="status-banner error hidden"></div>
+
+        <div class="field-group">
+          <label class="field-label" for="emailUser" id="labelEmail">عنوان البريد الإلكتروني</label>
+          <div class="email-composite">
+            <input type="text" id="emailUser" autocomplete="username" spellcheck="false" required>
+            <span class="email-domain">@zenon.qd.je</span>
+          </div>
+          <p class="hint-text" id="emailHint">3 حروف إنجليزية صغيرة على الأقل، أرقام، ونقطتان كحد أقصى.</p>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="password" id="labelPassword">كلمة المرور</label>
+          <div class="pass-wrap">
+            <input type="password" id="password" class="m3-input" autocomplete="new-password" required>
+            <button type="button" class="toggle-pass-btn" id="togglePassBtn" aria-label="Show password">👁</button>
+          </div>
+          <p class="hint-text" id="passwordHint">6 رموز على الأقل: حروف إنجليزية، أرقام، والرموز @ # $ _ & فقط.</p>
+        </div>
+
+        <div class="btn-row">
+          <button type="button" class="m3-btn m3-btn-tonal" id="btnBack">رجوع</button>
+          <button type="submit" class="m3-btn" id="btnCreate">إنشاء الحساب</button>
+        </div>
+      </form>
+
+      <div id="step3VerifyView" class="hidden">
+        <div class="card-header">
+          <h1 class="card-title" id="titleStep3">التحقق من رقم الهاتف</h1>
+          <p class="card-subtitle" id="createdEmailDisplay"></p>
+        </div>
+
+        <div id="smsScheduleNotice" class="status-banner warn"></div>
+        <div id="step3Error" class="status-banner error hidden"></div>
+        <div id="step3Success" class="status-banner success hidden"></div>
+
+        <form id="verifyPhoneForm" novalidate>
+          <div class="field-group">
+            <label class="field-label" for="smsVerifyCode" id="labelSmsCode">رمز التحقق المرسل عبر SMS</label>
+            <input type="text" id="smsVerifyCode" class="m3-input" dir="ltr" maxlength="8" required>
+            <p class="hint-text" id="smsDeadlineHint">يجب إدخال الرمز خلال 24 ساعة من إرساله وإلا سيتم حذف الحساب تلقائياً.</p>
+          </div>
+
+          <div class="btn-row">
+            <button type="button" class="m3-btn m3-btn-tonal" id="btnCheckSmsStatus">تحديث حالة الإرسال</button>
+            <button type="submit" class="m3-btn" id="btnConfirmSms">تأكيد الرمز</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="home-nav-wrap">
+        <a href="../" class="home-nav-link" id="linkBackHome">← العودة إلى القائمة الرئيسية</a>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <a href="https://zenon90.github.io/docs/no-ai" class="no-ai-link" target="_blank" rel="noopener">
+      <span>made fully by hand with zero AI-generated code</span>
+      <span class="pulse-heart">💜</span>
+    </a>
+    <a href="https://zenon90.github.io" class="footer-site" target="_blank" rel="noopener">
+      <img src="../logo.webp" alt="zenon">
+      <span>zenon90.github.io</span>
+    </a>
+    <div>zenon 90 &copy; 2026 - 2027</div>
+  </footer>
+
+  <script src="../lang.js"></script>
+  <script src="../app.js"></script>
+</body>
+</html>

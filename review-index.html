@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>zenon - Account Review</title>
+  <link rel="icon" type="image/webp" href="../logo.webp">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+  <header>
+    <div class="header-start">
+      <a href="../" aria-label="zenon">
+        <img src="../logo.webp" alt="zenon" class="brand-logo">
+      </a>
+    </div>
+    <div class="header-center">zenon</div>
+    <div class="header-end">
+      <select id="langSelect" class="lang-select" aria-label="Language">
+        <option value="ar">العربية</option>
+        <option value="en">English</option>
+        <option value="ja">日本語</option>
+        <option value="ru">Русский</option>
+        <option value="es">Español</option>
+        <option value="de">Deutsch</option>
+        <option value="pt">Português</option>
+        <option value="fr">Français</option>
+      </select>
+    </div>
+  </header>
+
+  <main>
+    <div class="m3-card">
+      <div class="card-header">
+        <h1 class="card-title" id="reviewTitle">طلب مراجعة الحساب</h1>
+        <p class="card-subtitle" id="reviewSubtitle">أدخل بريدك الإلكتروني لإرسال تقرير النشاط وطلب فك الحظر للمطور</p>
+      </div>
+
+      <div id="reviewError" class="status-banner error hidden"></div>
+      <div id="reviewSuccess" class="status-banner success hidden"></div>
+
+      <form id="reviewAccountForm" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="reviewEmail" id="labelReviewEmail">عنوان البريد الإلكتروني</label>
+          <input type="email" id="reviewEmail" class="m3-input" placeholder="name@zenon.qd.je" dir="ltr" required>
+        </div>
+
+        <div class="btn-row">
+          <button type="submit" class="m3-btn" id="btnSubmitReview">إرسال طلب المراجعة</button>
+        </div>
+      </form>
+
+      <div class="home-nav-wrap">
+        <a href="../" class="home-nav-link" id="linkBackHome">← العودة إلى القائمة الرئيسية</a>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <a href="https://zenon90.github.io/docs/no-ai" class="no-ai-link" target="_blank" rel="noopener">
+      <span>made fully by hand with zero AI-generated code</span>
+      <span class="pulse-heart">💜</span>
+    </a>
+    <a href="https://zenon90.github.io" class="footer-site" target="_blank" rel="noopener">
+      <img src="../logo.webp" alt="zenon">
+      <span>zenon90.github.io</span>
+    </a>
+    <div>zenon 90 &copy; 2026 - 2027</div>
+  </footer>
+
+  <script src="../lang.js"></script>
+  <script src="../app.js"></script>
+</body>
+</html>

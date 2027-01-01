@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>zenon - Recover Account</title>
+  <link rel="icon" type="image/webp" href="../logo.webp">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+  <header>
+    <div class="header-start">
+      <a href="../" aria-label="zenon">
+        <img src="../logo.webp" alt="zenon" class="brand-logo">
+      </a>
+    </div>
+    <div class="header-center">zenon</div>
+    <div class="header-end">
+      <select id="langSelect" class="lang-select" aria-label="Language">
+        <option value="ar">العربية</option>
+        <option value="en">English</option>
+        <option value="ja">日本語</option>
+        <option value="ru">Русский</option>
+        <option value="es">Español</option>
+        <option value="de">Deutsch</option>
+        <option value="pt">Português</option>
+        <option value="fr">Français</option>
+      </select>
+    </div>
+  </header>
+
+  <main>
+    <div class="m3-card">
+      <div class="card-header">
+        <h1 class="card-title" id="recoverTitle">استعادة الحساب</h1>
+        <p class="card-subtitle" id="recoverSubtitle">اختر نوع الاستعادة المطلوب</p>
+      </div>
+
+      <div id="recoverError" class="status-banner error hidden"></div>
+      <div id="recoverSuccess" class="status-banner success hidden"></div>
+
+      <div id="recoverChoiceView" class="hub-menu">
+        <button type="button" class="m3-menu-btn" id="btnChooseTheft">
+          <span class="menu-btn-title" id="titleChoiceTheft">استعادة من السرقة</span>
+          <span class="menu-btn-desc" id="descChoiceTheft">التحقق عبر SMS وإعادة ضبط الأمان وكلمات المرور</span>
+        </button>
+
+        <button type="button" class="m3-menu-btn" id="btnChooseDeleted">
+          <span class="menu-btn-title" id="titleChoiceDeleted">استعادة من الحذف</span>
+          <span class="menu-btn-desc" id="descChoiceDeleted">استعادة حساب محذوف خلال مهلة الـ 15 يوماً</span>
+        </button>
+      </div>
+
+      <form id="theftEmailForm" class="hidden" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="theftEmail" id="labelTheftEmail">عنوان البريد الإلكتروني</label>
+          <input type="email" id="theftEmail" class="m3-input" placeholder="name@zenon.qd.je" dir="ltr" required>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="m3-btn m3-btn-tonal" id="btnBackFromTheft">رجوع</button>
+          <button type="submit" class="m3-btn" id="btnSendTheftSms">إرسال رمز SMS</button>
+        </div>
+        <div class="limit-timer-note hidden" id="theftSmsLimitNote"></div>
+      </form>
+
+      <form id="theftVerifyForm" class="hidden" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="theftSmsCode" id="labelTheftSmsCode">رمز التحقق SMS</label>
+          <input type="text" id="theftSmsCode" class="m3-input" dir="ltr" required>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="theftNewPass" id="labelTheftNewPass">كلمة المرور الجديدة</label>
+          <input type="password" id="theftNewPass" class="m3-input" required>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="theftCloudPass" id="labelTheftCloudPass">كلمة مرور السحابة الجديدة</label>
+          <input type="password" id="theftCloudPass" class="m3-input" required>
+        </div>
+
+        <div class="btn-row">
+          <button type="submit" class="m3-btn" id="btnCompleteTheftRecover">تأكيد واستعادة الحساب</button>
+        </div>
+      </form>
+
+      <form id="deletedEmailForm" class="hidden" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="deletedEmail" id="labelDeletedEmail">عنوان البريد الإلكتروني</label>
+          <input type="email" id="deletedEmail" class="m3-input" placeholder="name@zenon.qd.je" dir="ltr" required>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="m3-btn m3-btn-tonal" id="btnBackFromDeleted">رجوع</button>
+          <button type="submit" class="m3-btn" id="btnCheckDeleted">فحص حافظة الحذف المؤقت</button>
+        </div>
+      </form>
+
+      <div id="deletedMethodsView" class="hidden">
+        <p class="field-label" id="labelDeletedMethod">اختر طريقة التحقق (بدون SMS):</p>
+        <div class="method-stack">
+          <button type="button" class="m3-btn m3-btn-tonal" id="btnDeletedMethodPass">كلمة مرور الحساب</button>
+          <button type="button" class="m3-btn m3-btn-tonal" id="btnDeletedMethod2fa">رمز المصادقة الثنائية (2FA)</button>
+          <button type="button" class="m3-btn m3-btn-tonal" id="btnDeletedMethodRecoveryEmail">بريد الاسترداد</button>
+        </div>
+      </div>
+
+      <form id="deletedVerifyForm" class="hidden" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="deletedSecretInput" id="labelDeletedSecret">أدخل الرمز أو كلمة المرور</label>
+          <input type="text" id="deletedSecretInput" class="m3-input" dir="ltr" required>
+        </div>
+        <div class="btn-row">
+          <button type="submit" class="m3-btn" id="btnRestoreDeleted">استعادة الحساب الآن</button>
+        </div>
+      </form>
+
+      <div class="home-nav-wrap">
+        <a href="../" class="home-nav-link" id="linkBackHome">← العودة إلى القائمة الرئيسية</a>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <a href="https://zenon90.github.io/docs/no-ai" class="no-ai-link" target="_blank" rel="noopener">
+      <span>made fully by hand with zero AI-generated code</span>
+      <span class="pulse-heart">💜</span>
+    </a>
+    <a href="https://zenon90.github.io" class="footer-site" target="_blank" rel="noopener">
+      <img src="../logo.webp" alt="zenon">
+      <span>zenon90.github.io</span>
+    </a>
+    <div>zenon 90 &copy; 2026 - 2027</div>
+  </footer>
+
+  <script src="../lang.js"></script>
+  <script src="../app.js"></script>
+</body>
+</html>

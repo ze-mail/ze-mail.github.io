@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>zenon</title>
+  <link rel="icon" type="image/webp" href="./logo.webp">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+  <header>
+    <div class="header-start">
+      <a href="./" aria-label="zenon">
+        <img src="./logo.webp" alt="zenon" class="brand-logo">
+      </a>
+    </div>
+    <div class="header-center">zenon</div>
+    <div class="header-end">
+      <select id="langSelect" class="lang-select" aria-label="Language">
+        <option value="ar">العربية</option>
+        <option value="en">English</option>
+        <option value="ja">日本語</option>
+        <option value="ru">Русский</option>
+        <option value="es">Español</option>
+        <option value="de">Deutsch</option>
+        <option value="pt">Português</option>
+        <option value="fr">Français</option>
+      </select>
+    </div>
+  </header>
+
+  <main>
+    <div class="m3-card">
+      <div class="card-header">
+        <h1 class="card-title" id="hubTitle">إدارة حساب zenon</h1>
+        <p class="card-subtitle" id="hubSubtitle">اختر الإجراء المطلوب للمتابعة</p>
+      </div>
+
+      <div class="hub-menu">
+        <a href="./signup/" class="m3-menu-btn">
+          <span class="menu-btn-title" id="btnMenuSignup">إنشاء حساب</span>
+          <span class="menu-btn-desc" id="descMenuSignup">إنشاء بريد إلكتروني جديد على نطاق @zenon.qd.je</span>
+        </a>
+
+        <a href="./forgot/" class="m3-menu-btn">
+          <span class="menu-btn-title" id="btnMenuForgot">نسيت كلمة المرور</span>
+          <span class="menu-btn-desc" id="descMenuForgot">إعادة تعيين كلمة المرور عبر 2FA أو بريد الاسترداد أو SMS</span>
+        </a>
+
+        <a href="./delete/" class="m3-menu-btn">
+          <span class="menu-btn-title" id="btnMenuDelete">حذف الحساب</span>
+          <span class="menu-btn-desc" id="descMenuDelete">حذف الحساب مؤقتاً لمدة 15 يوماً قبل الإزالة النهائية</span>
+        </a>
+
+        <a href="./recover/" class="m3-menu-btn">
+          <span class="menu-btn-title" id="btnMenuRecover">استعادة الحساب</span>
+          <span class="menu-btn-desc" id="descMenuRecover">استعادة الحساب من السرقة أو من الحذف المؤقت</span>
+        </a>
+
+        <a href="./review/" class="m3-menu-btn">
+          <span class="menu-btn-title" id="btnMenuReview">طلب مراجعة الحساب</span>
+          <span class="menu-btn-desc" id="descMenuReview">إرسال طلب مراجعة وفك حظر الحساب للمطور</span>
+        </a>
+
+        <a href="./transfer/" class="m3-menu-btn">
+          <span class="menu-btn-title" id="btnMenuTransfer">نقل ملكية الحساب</span>
+          <span class="menu-btn-desc" id="descMenuTransfer">نقل ملكية البريد إلى رقم هاتف مالك جديد</span>
+        </a>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <a href="https://zenon90.github.io/docs/no-ai" class="no-ai-link" target="_blank" rel="noopener">
+      <span>made fully by hand with zero AI-generated code</span>
+      <span class="pulse-heart">💜</span>
+    </a>
+    <a href="https://zenon90.github.io" class="footer-site" target="_blank" rel="noopener">
+      <img src="./logo.webp" alt="zenon">
+      <span>zenon90.github.io</span>
+    </a>
+    <div>zenon 90 &copy; 2026 - 2027</div>
+  </footer>
+
+  <script src="./lang.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
